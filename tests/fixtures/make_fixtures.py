@@ -3,6 +3,9 @@
     python tests/fixtures/make_fixtures.py            全部重新產生
     python tests/fixtures/make_fixtures.py vectors    只產生向量圖的三個（vector_*.pdf；不需要 LibreOffice，輸出的位元組固定）
     python tests/fixtures/make_fixtures.py flattened  只產生被扁平化內容的兩個（flattened_*.pdf；不需要 LibreOffice，輸出的位元組固定）
+    python tests/fixtures/make_fixtures.py cv         只產生假資料的兩欄履歷（cv_two_column.pdf；不需要 LibreOffice，輸出的位元組固定）
+    python tests/fixtures/make_fixtures.py columns    只產生假資料的兩欄講義與無框線表格（two_column_notes.pdf、borderless_tables.pdf；不需要 LibreOffice，輸出的位元組固定）
+    python tests/fixtures/make_fixtures.py lowercase  只產生假資料的「小寫開頭欄」無框線表格（lowercase_tables.pdf：通訊錄、檔案清單、書單、小表；不需要 LibreOffice，輸出的位元組固定）
 """
 
 from __future__ import annotations
@@ -767,9 +770,368 @@ def flattened_embedded() -> None:
     c.save()
 
 
+def cv_two_column() -> None:
+    """假資料的兩欄履歷（人名、經歷都是虛構的）：左邊灰底側欄（技能、軟體、語言）、右邊主欄（簡介、經歷、學歷），
+    最上方姓名在左、聯絡方式靠右，經歷標題右邊有靠右的日期，內容一路排到接近紙張底部。
+    用來測 Word 輸出在別的裝置上不跑版（tests/exporters/test_docx_two_column.py）。不需要 LibreOffice，輸出的位元組固定。"""
+    from reportlab.lib.colors import HexColor
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    w, h = 595.276, 841.89
+    c = _vector_canvas("cv_two_column.pdf", (w, h))
+    ink, accent, grey = HexColor("#222222"), HexColor("#2F5D73"), HexColor("#555555")
+
+    def text(x, top, s, size, font="LS", color=ink, align="left", space=0.0):
+        c.setFillColor(color)
+        t = c.beginText()
+        t.setFont(font, size)
+        t.setCharSpace(space)
+        width = stringWidth(s, font, size) + space * (len(s) - 1)
+        t.setTextOrigin(x - width if align == "right" else x, h - top)
+        t.textOut(s)
+        c.drawText(t)
+
+    def rule(x0, x1, top, color=accent, width=0.8):
+        c.setStrokeColor(color)
+        c.setLineWidth(width)
+        c.line(x0, h - top, x1, h - top)
+
+    def wrap(s, font, size, width):
+        lines, cur = [], ""
+        for word in s.split():
+            trial = (cur + " " + word).strip()
+            if stringWidth(trial, font, size) <= width or not cur:
+                cur = trial
+            else:
+                lines.append(cur)
+                cur = word
+        return lines + [cur]
+
+    # 側欄底色（左緣貼齊紙邊、往下到紙張底部）與頁首分隔線
+    c.setFillColor(HexColor("#F3F2EE"))
+    c.rect(0, 0, 177, h - 122, stroke=0, fill=1)
+    rule(0, w, 121, HexColor("#DDDDDD"), 0.6)
+    # 頁首：姓名在左、聯絡方式靠右
+    text(34, 58, "RILEY QUINN", 26, "LSB")
+    text(34, 80, "Riley Q.", 12, color=accent)
+    text(34, 99, "Quality control · Food science · Lab data", 9.5, color=grey)
+    for top, s in ((68, "riley.quinn@example.com"), (81, "+1 555 0100"), (94, "Springfield, Exampleland")):
+        text(562, top, s, 9, color=accent if "@" in s else grey, align="right")
+    # 側欄
+    y = 150
+    for head, groups in (("SKILLS", [("Lab & testing", ["Sample preparation", "Shelf-life studies", "Sensory panels"]),
+                                      ("Digital", ["Spreadsheet models", "Label layout", "Python scripting"])]),
+                         ("SOFTWARE", [(None, ["LabWare", "Minitab", "Excel", "R", "Office suite"])]),
+                         ("LANGUAGES", [(None, ["English (native)", "French (B2)"])])):
+        text(33, y, head, 8.5, "LSB", accent, space=1.6)
+        rule(33, 160, y + 7)
+        y += 26
+        for sub, items in groups:
+            if sub:
+                text(33, y, sub, 8.5, "LSB")
+                y += 14
+            for it in items:
+                text(33, y, it, 8.5, color=grey)
+                y += 14
+            y += 6
+        y += 14
+    # 主欄
+    x0, x1 = 198.0, 580.0
+
+    def heading(top, s):
+        text(x0, top, s, 8.5, "LSB", accent, space=1.6)
+        rule(x0, x1, top + 7)
+
+    def bullets(top, items, size=9.0):
+        for it in items:
+            for k, line in enumerate(wrap(it, "LS", size, x1 - x0 - 14)):
+                if k == 0:
+                    text(x0 + 3, top, "•", size, color=grey)
+                text(x0 + 12, top, line, size, color=grey)
+                top += 12.5
+            top += 2
+        return top
+
+    heading(150, "PROFILE")
+    top = 176
+    for line in wrap("Food science graduate with two years of laboratory work and a small shelf-life database built "
+                     "from scratch, including automated weekly reports for a regional dairy cooperative.", "LS", 9, x1 - x0):
+        text(x0, top, line, 9, color=grey)
+        top += 12.5
+    heading(top + 12, "EXPERIENCE")
+    top += 38
+    jobs = [("NORTHWIND FOODS — quality analyst, Springfield", "2025 – present",
+             ["Tested incoming milk samples every morning and logged the results so the team could compare suppliers week by week.",
+              "Built a small sheet that shows rejected batches per line and updates every Monday from the lab system.",
+              "Wrote a short guide on labelling samples consistently, now used by four new colleagues.",
+              "Presented the findings to the plant manager in a monthly review."]),
+            ("Riverside Kitchen — part-time lab projects", "Jan 2024 · 3 months",
+             ["Designed and ran a shelf-life trial for a small farm shop, including a simple tasting form.",
+              "Rewrote the allergen labels around the words real customers look for; complaints halved in two months."]),
+            ("Volunteer food bank project", "2023",
+             ["Sorted donated stock with a phone app and checked every expiry date against the label before storage.",
+              "Trained six volunteers to use the same checklist so the records stayed consistent."])]
+    for title, date, items in jobs:
+        text(x0, top, title, 9.5, "LSB")
+        text(x1, top, date, 8.5, color=grey, align="right")
+        top = bullets(top + 16, items) + 8
+    heading(top + 6, "EDUCATION")
+    top += 32
+    text(x0, top, "BSc Food Science — Example University", 9.5, "LSB")
+    text(x1, top, "2021 – 2025", 8.5, color=grey, align="right")
+    bullets(top + 16, ["Dissertation on how storage temperature changes the shelf life of soft cheese in small shops.",
+                       "Exchange term at a partner university abroad (dairy technology lab)."])
+    c.showPage()
+    c.save()
+
+
+def _wrap(s: str, font: str, size: float, width: float) -> list[str]:
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    lines, cur = [], ""
+    for word in s.split():
+        trial = (cur + " " + word).strip()
+        if stringWidth(trial, font, size) <= width or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = word
+    return lines + [cur]
+
+
+def two_column_notes() -> None:
+    """假資料的兩欄講義（社區菜園工作坊，內容全部虛構）：和 cv_two_column 相反，左邊是寬的主欄（約六成）、右邊是窄欄，
+    兩欄用同一個字級與行距（行有時會剛好對齊，最容易被誤認成表格），欄內有粗體小標題、多行段落與項目符號；
+    最上面的標題與最下面的頁尾橫跨兩欄。用來測兩欄版面不被當成無框線表格（tests/recognition/test_two_column_layout.py）。
+    不需要 LibreOffice，輸出的位元組固定。"""
+    from reportlab.lib.colors import HexColor
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    w, h = 595.276, 841.89
+    c = _vector_canvas("two_column_notes.pdf", (w, h))
+    ink, accent, grey = HexColor("#1E1E1E"), HexColor("#3B6E3B"), HexColor("#444444")
+    size, lead = 9.5, 13.0
+
+    def text(x, top, s, sz=size, font="LS", color=grey):
+        c.setFillColor(color)
+        c.setFont(font, sz)
+        c.drawString(x, h - top, s)
+
+    text(48, 64, "Greenway Community Garden", 22, "LSB", ink)
+    text(48, 86, "Spring workshop notes · Plot holders and volunteers", 10.5, color=accent)
+    c.setStrokeColor(HexColor("#CCCCCC"))
+    c.setLineWidth(0.6)
+    c.line(48, h - 100, w - 48, h - 100)
+
+    def column(x0, x1, top, blocks):
+        for kind, body in blocks:
+            if kind == "head":
+                top += 8
+                text(x0, top, body, 10.5, "LSB", accent)
+                top += lead + 3
+            elif kind == "para":
+                for line in _wrap(body, "LS", size, x1 - x0):
+                    text(x0, top, line)
+                    top += lead
+                top += 5
+            else:  # 項目符號
+                for item in body:
+                    for k, line in enumerate(_wrap(item, "LS", size, x1 - x0 - 12)):
+                        if k == 0:
+                            text(x0 + 2, top, "•")
+                        text(x0 + 12, top, line)
+                        top += lead
+                top += 5
+        return top
+
+    column(48, 330, 124, [
+        ("head", "Why we start early"),
+        ("para", "Cold frames go in during the first dry week of March. Seedlings that start under glass are ready for the open beds "
+                 "about three weeks sooner, and the soil has time to warm before the first planting day."),
+        ("para", "Each plot holder looks after one frame. The frames are shared, so please label every tray with your plot "
+                 "letter and the sowing date."),
+        ("head", "What to bring"),
+        ("bullets", ["Gloves and a hand trowel; the shed has spare forks for the heavy beds.",
+                     "Seed packets in a paper bag, not plastic, so they stay dry.",
+                     "A water bottle; the garden tap is switched off until April."]),
+        ("head", "Compost rota"),
+        ("para", "The compost bays are turned every second Saturday. Bay one takes fresh green waste only. Bay two is resting "
+                 "and should not be opened until the thermometer reads below twenty degrees."),
+        ("bullets", ["Chop woody stems before they go in the bay.",
+                     "Never add cooked food, meat or dairy.",
+                     "Write the date on the board when you turn a bay."]),
+        ("head", "Watering"),
+        ("para", "Water in the early morning or after six in the evening. One full can per square metre is enough for most beds; "
+                 "seedlings need a fine rose and a lighter hand."),
+    ])
+    column(360, w - 48, 124, [
+        ("head", "This month"),
+        ("bullets", ["Sow broad beans and early peas.", "Lift the last leeks.", "Mend the north fence before the windy weeks."]),
+        ("head", "Tool shed"),
+        ("para", "The shed code changes on the first of every month. Ask a coordinator for the new code."),
+        ("bullets", ["Return forks clean.", "Hang the hoses on the hooks.", "Report broken handles."]),
+        ("head", "Contact"),
+        ("para", "Coordinators answer messages on weekday evenings. For anything urgent, leave a note on the board by the gate."),
+        ("head", "Next meeting"),
+        ("para", "The next plot holders meeting is in the potting shed after the spring planting day."),
+    ])
+    c.setStrokeColor(HexColor("#CCCCCC"))
+    c.line(48, 70, w - 48, 70)
+    s = "Greenway Community Garden · Workshop notes, page 1"
+    text((w - stringWidth(s, "LS", 8.5)) / 2, h - 56, s, 8.5)
+    c.showPage()
+    c.save()
+
+
+def borderless_tables() -> None:
+    """假資料的無框線表格（內容全部虛構）：一頁裡有價目表（3 欄 × 8 列，含表頭）與課表（6 欄 × 6 列，含表頭），
+    都沒有任何格線，只靠文字對齊成欄；表格上下各有一段橫跨整頁的說明文字。
+    用來確認修正兩欄版面之後，真正的無框線表格仍然認得出來（tests/recognition/test_two_column_layout.py）。
+    不需要 LibreOffice，輸出的位元組固定。"""
+    from reportlab.lib.colors import HexColor
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    w, h = 595.276, 841.89
+    c = _vector_canvas("borderless_tables.pdf", (w, h))
+    ink, grey = HexColor("#1E1E1E"), HexColor("#444444")
+
+    def text(x, top, s, sz=10.0, font="LS", color=grey, align="left"):
+        c.setFillColor(color)
+        c.setFont(font, sz)
+        c.drawString(x - (stringWidth(s, font, sz) if align == "right" else 0), h - top, s)
+
+    text(56, 70, "Harbour Lane Café", 22, "LSB", ink)
+    top = 100
+    for line in _wrap("Prices for the spring season. All drinks can be made with oat or soya milk at no extra cost, and every "
+                      "cake is baked in our own kitchen each morning.", "LS", 10, w - 112):
+        text(56, top, line)
+        top += 14
+    # 價目表：品項（靠左）、份量（靠左）、價格（靠右）
+    top += 22
+    rows = [("Item", "Size", "Price"), ("Filter coffee", "Mug", "2.40"), ("Flat white", "Small", "2.90"), ("Hot chocolate", "Large", "3.30"),
+            ("Mint tea", "Pot", "2.60"), ("Lemon cake", "Slice", "2.80"), ("Cheese scone", "One", "2.20"), ("Soup of the day", "Bowl", "4.50")]
+    for r, (item, sz, price) in enumerate(rows):
+        f = "LSB" if r == 0 else "LS"
+        col = ink if r == 0 else grey
+        text(56, top, item, 10, f, col)
+        text(230, top, sz, 10, f, col)
+        text(380, top, price, 10, f, col, align="right")
+        top += 19
+    top += 18
+    for line in _wrap("Weekly classes in the upstairs room. Places are free for regulars; please sign the sheet by the counter "
+                      "so we know how many chairs to set out.", "LS", 10, w - 112):
+        text(56, top, line)
+        top += 14
+    # 課表：時間＋五天
+    top += 22
+    days = ["Time", "Mon", "Tue", "Wed", "Thu", "Fri"]
+    slots = [("09:00", ["Yoga", "Knitting", "Yoga", "Choir", "Pilates"]), ("10:30", ["Chess", "Drawing", "Chess", "Poetry", "Drawing"]),
+             ("12:00", ["Lunch", "Lunch", "Lunch", "Lunch", "Lunch"]), ("14:00", ["French", "Sewing", "Spanish", "Sewing", "Quiz"]),
+             ("16:00", ["Homework", "Lego", "Homework", "Lego", "Films"])]
+    xs = [56, 130, 210, 290, 370, 450]
+    for k, d in enumerate(days):
+        text(xs[k], top, d, 10, "LSB", ink)
+    top += 19
+    for t, acts in slots:
+        text(xs[0], top, t)
+        for k, a in enumerate(acts, start=1):
+            text(xs[k], top, a)
+        top += 19
+    top += 18
+    for line in _wrap("Opening hours are on the door. Groups of more than eight should call a day ahead.", "LS", 10, w - 112):
+        text(56, top, line)
+        top += 14
+    c.showPage()
+    c.save()
+
+
+def lowercase_tables() -> None:
+    """假資料的無框線表格（內容全部虛構），專門放「容易被誤認成兩欄段落」的真表格：
+      - 小表：3 列 × 2 欄的開放時間，上面一行只在第一欄的表題、下面一行短短的註記（太小，表題與註記就佔了文字流的四分之一）；
+      - 職員通訊錄：7 列 × 4 欄（含表頭），電子郵件一欄全是小寫開頭、一格只有一個詞，行距 1.6 倍字級；
+      - 共用檔案清單：5 列 × 3 欄（含表頭），檔名小寫開頭，行距 1.5 倍字級；
+      - 讀書會書單：5 列 × 3 欄（含表頭），備註一欄是小寫開頭的短句，行距 1.4 倍字級。
+    表格之間是橫跨整頁的說明段落。用來確認④的保險（句子一列接一列就不當表格）與③的兩欄判斷不會把這些真表格拆掉
+    （tests/recognition/test_two_column_layout.py）。不需要 LibreOffice，輸出的位元組固定。"""
+    from reportlab.lib.colors import HexColor
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    w, h = 595.276, 841.89
+    c = _vector_canvas("lowercase_tables.pdf", (w, h))
+    ink, grey, green, light = HexColor("#1E1E1E"), HexColor("#3A3A3A"), HexColor("#2E5E3E"), HexColor("#666666")
+
+    def text(x, top, s, sz=10.0, font="LS", color=grey, align="left"):
+        c.setFillColor(color)
+        c.setFont(font, sz)
+        c.drawString(x - (stringWidth(s, font, sz) if align == "right" else 0), h - top, s)
+
+    def para(top, s):
+        for line in _wrap(s, "LS", 10, w - 112):
+            text(56, top, line)
+            top += 14
+        return top
+
+    def table(top, xs, aligns, rows, lead, header=True):
+        for r, row in enumerate(rows):
+            bold = header and r == 0
+            for k, cell in enumerate(row):
+                text(xs[k], top, cell, 10, "LSB" if bold else "LS", ink if bold else grey, aligns[k])
+            top += lead
+        return top
+
+    text(56, 62, "Elm Street Library", 21, "LSB", ink)
+    top = para(94, "The library is run by the parish council with help from volunteers. Membership is free for everyone who lives or "
+                   "works in the parish, and you can borrow up to ten items at a time.")
+    top += 14
+    text(56, top, "Opening hours", 12, "LSB", green)
+    top += 22
+    top = table(top, [56, 240], ["left", "left"], [("Monday to Friday", "9:30 to 19:00"), ("Saturday", "9:30 to 16:00"),
+                                                   ("Sunday", "11:00 to 15:00")], 18.5, header=False)
+    text(56, top + 2, "Closed on public holidays.", 8.5, "LS", light)
+    top += 32
+    top = para(top, "Please ask at the desk if you need help finding anything. The people below look after the different parts of the "
+                    "library; email is the quickest way to reach them outside opening hours.")
+    top += 18
+    top = table(top, [56, 170, 300, 480], ["left"] * 4,
+                [("Name", "Role", "Email", "Desk"), ("Ines Varga", "Head librarian", "ines.varga@example.org", "A1"),
+                 ("Tom Achebe", "Children's books", "kids@example.org", "B2"), ("Lena Fischer", "Local history", "lena.fischer@example.org", "C1"),
+                 ("Omar Haddad", "Computers", "omar.haddad@example.org", "A3"), ("Rosa Lindqvist", "Volunteers", "helpers@example.org", "B1"),
+                 ("Kofi Mensah", "Deliveries", "kofi.mensah@example.org", "D2")], 16)
+    top += 22
+    top = para(top, "Volunteers keep their rotas and forms in the shared folder on the desk computer. The newest copy of each file "
+                    "is listed here.")
+    top += 18
+    top = table(top, [56, 300, 420], ["left"] * 3,
+                [("File", "Size", "Updated"), ("rota-spring.xlsx", "48 KB", "monday"), ("welcome-pack.pdf", "1.2 MB", "tuesday"),
+                 ("lost-property.docx", "36 KB", "thursday"), ("photos-open-day.zip", "64 MB", "saturday")], 15)
+    top += 22
+    top = para(top, "The reading group meets in the back room on the last Thursday of the month. Copies can be reserved at the desk "
+                    "two weeks before each meeting.")
+    top += 18
+    table(top, [56, 220, 520], ["left", "left", "right"],
+          [("Book", "Notes", "Week"), ("The Quiet Orchard", "short chapters, good for new members", "1"),
+           ("Salt and Lanterns", "a long read, start early", "2"), ("North of the River", "large print copies available", "3"),
+           ("Paper Boats", "poems, read a few each day", "4")], 14)
+    c.showPage()
+    c.save()
+
+
 if __name__ == "__main__":
     import sys
 
+    if sys.argv[1:] == ["lowercase"]:
+        lowercase_tables()
+        print(["lowercase_tables.pdf"])
+        sys.exit(0)
+    if sys.argv[1:] == ["cv"]:
+        cv_two_column()
+        print(["cv_two_column.pdf"])
+        sys.exit(0)
+    if sys.argv[1:] == ["columns"]:
+        two_column_notes()
+        borderless_tables()
+        print(["two_column_notes.pdf", "borderless_tables.pdf"])
+        sys.exit(0)
     if sys.argv[1:] == ["flattened"]:
         flattened_outlined()
         flattened_embedded()
@@ -786,4 +1148,7 @@ if __name__ == "__main__":
     if sys.argv[1:] != ["vectors"]:
         flattened_outlined()
         flattened_embedded()
+        cv_two_column()
+        two_column_notes()
+        borderless_tables()
     print(sorted(p.name for p in HERE.glob("*.pdf")))
