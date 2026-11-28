@@ -54,7 +54,7 @@ def synth_photo(name: str, seed: int, strength: float):
 
 
 def table_page(w: int = 900, h: int = 1270) -> np.ndarray:
-    """像課表的頁面：標題、外框與格線、格子裡的字、頁尾。"""
+    """像課表的頁面（文字全是虛構的）：標題、外框與格線、格子裡的字、頁尾。"""
     img = np.full((h, w, 3), 250, np.uint8)
     cv2.putText(img, "Course Outline Week 41", (70, 110), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (30, 30, 30), 2, cv2.LINE_AA)
     cv2.putText(img, "Tuesday afternoons from 3rd March", (70, 150), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (40, 40, 40), 1, cv2.LINE_AA)
