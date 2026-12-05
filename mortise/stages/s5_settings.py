@@ -1203,7 +1203,7 @@ def _wrap_starts(runs: list[StyledRun], width: float, indent: float) -> list[int
     return [a for a, _ in _break_lines(chars, width - indent, width, True)]
 
 
-def _source_starts(runs: list[StyledRun], lines: list[TextLine], joiners: list[str]) -> list[int]:
+def _source_starts(lines: list[TextLine], joiners: list[str]) -> list[int]:
     """原圖每一行在接起來的段落文字裡從第幾個字開始（與 _runs 接字的方式相同：行首接上前一行的連接字）。"""
     starts, pos = [], 0
     for i, line in enumerate(lines):
@@ -1229,7 +1229,7 @@ def _keep_breaks(runs: list[StyledRun], unsnapped, lines: list[TextLine], joiner
     if not any(r.size_pt.source == Provenance.SNAPPED for r in runs):
         return runs
     raw = unsnapped()
-    src = _source_starts(runs, lines, joiners)
+    src = _source_starts(lines, joiners)
     for bw in (width + _WRAP_EPS_PT, width + slack):
         a, b = _wrap_starts(runs, bw, indent), _wrap_starts(raw, bw, indent)
         if a is None or b is None:
