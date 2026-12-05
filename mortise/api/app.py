@@ -18,7 +18,7 @@
     GET  /api/jobs/{id}                      工作狀態與進度
     GET  /api/jobs/{id}/events               進度串流（Server-Sent Events）
     GET  /api/jobs/{id}/report               還原度報告
-    GET  /api/jobs/{id}/pages                各頁尺寸與預覽圖網址
+    GET  /api/jobs/{id}/pages                各頁尺寸（照片另有推斷的規格、信心值與候選）與預覽圖網址
     GET  /api/jobs/{id}/pages/{n}/image      預覽圖：original（原圖）、result（某個輸出格式的成品渲染）、overlay（疊圖）、
                                              source（照片未攤平的原始畫面，拖曳四角用）
     GET  /api/jobs/{id}/pages/{n}/geometry   頁面幾何：照片裡找到的紙張四角、狀態、其他候選、是否需要使用者確認
@@ -72,7 +72,7 @@ from ..tools import pdfium as pdf
 from ..tools.units import to_pt
 from ..verify.lines import CODES as LINE_CODES
 from .feedback_api import router as feedback_router
-from .jobs import JobManager, job_outputs
+from .jobs import JobManager, JobNotFinished, format_scores, job_outputs
 
 CFG = Config.load()
 JOBS = JobManager(
@@ -368,19 +368,23 @@ def job_report(job_id: str) -> dict[str, Any]:
     report = _load(pipe, "s7/fidelity_report", FidelityReport)
     data = report.model_dump(mode="json", exclude={"target_render"})
     data["rounds"] = pipe.state.get("rounds", [])
-    data["outputs"] = _outputs_summary(pipe)
+    data["outputs"] = _outputs_summary(pipe, report)
     return data
 
 
-def _outputs_summary(pipe) -> list[dict[str, Any]]:
+def _outputs_summary(pipe, report: Optional[FidelityReport] = None) -> list[dict[str, Any]]:
     """各輸出檔的摘要（給前端在下載前提醒）：檔名、自檢結果與說明；svg_assets 另附 zip 裡的向量圖數量
-    （0 表示 zip 裡只有說明檔，前端會建議改選整頁的 SVG）。"""
+    （0 表示 zip 裡只有說明檔，前端會建議改選整頁的 SVG）。
+    score：這個格式自己的還原度（整體分數 overall_score 以最差的格式為準；網頁顯示畫面上那個格式自己的分數，見 jobs.format_scores）。"""
     out = []
-    for f in _intent(pipe).outputs:
+    formats = _intent(pipe).outputs
+    scores = format_scores(report, formats) if report is not None else {}
+    for f in formats:
         if not pipe.store.has(f"s6/{f.value}"):
             continue
         of = pipe.store.load(f"s6/{f.value}", OutputFile)
-        item: dict[str, Any] = {"format": f.value, "filename": of.filename, "selfcheck_ok": of.selfcheck_ok, "notes": list(of.selfcheck_notes)}
+        item: dict[str, Any] = {"format": f.value, "filename": of.filename, "selfcheck_ok": of.selfcheck_ok, "notes": list(of.selfcheck_notes),
+                                "score": scores.get(f.value)}
         if f == OutputFormat.SVG_ASSETS:
             try:
                 import zipfile
@@ -398,7 +402,10 @@ def job_pages(job_id: str) -> list[dict[str, Any]]:
     """各頁的尺寸（輸出頁面，pt）、原始內容在輸出頁面上的位置（placement；沒有指定輸出尺寸時為 null）與預覽圖網址。
     images 的 result、overlay 不帶 format，畫的是這份工作的第一個輸出格式；result_images 列出每個輸出格式各自的網址。
     needs_review：照片的頁面四角需要使用者確認；quad_status：照片的頁面偵測狀態（見 geometry 端點；PDF 與截圖為 null）；
-    geometry：頁面幾何的網址。"""
+    geometry：頁面幾何的網址。
+    照片的尺寸推斷：size_name（吸附到的規格，例如「A4 直」）、size_basis（user／standard／measured／assumed）、size_inferred
+    （推斷的，介面要說明可以改）、size_confidence、size_candidates（前 5 個；第一個的 verdict 是 snapped／ambiguous／near／
+    nonstandard／assumed／user）、measured_aspect_ratio（高 ÷ 寬）、size_auto_accept（信心值低於它就請使用者確認）。"""
     pipe = _job(job_id)
     doc = _load(pipe, "s1/source_doc", SourceDoc)
     styled = pipe.store.load("s5/styled_doc", StyledDoc) if pipe.store.has("s5/styled_doc") else None
@@ -412,6 +419,13 @@ def job_pages(job_id: str) -> list[dict[str, Any]]:
             spec = pipe.store.load(f"s2/page-{n:03d}", PageSpec)
             item.update({"width_pt": spec.page_width_pt.value, "height_pt": spec.page_height_pt, "size_source": spec.page_width_pt.source.value, "size_confidence": spec.page_width_pt.confidence, "notes": spec.notes})
             item["source_width_pt"], item["source_height_pt"] = spec.page_width_pt.value, spec.page_height_pt  # 原始內容的尺寸（不受輸出尺寸影響）
+            # 照片的尺寸推斷（PDF 與截圖是預設值：size_inferred false）：名稱、依據、候選（第一個有 verdict）、量到的長寬比；
+            # size_auto_accept：信心值低於這個，網頁要請使用者確認尺寸
+            item.update({"size_name": spec.size_name, "size_basis": spec.size_basis, "size_inferred": spec.size_inferred,
+                         "size_candidates": [{k: x.get(k) for k in ("name", "width_pt", "height_pt", "confidence", "verdict") if k in x}
+                                             for x in (spec.size_candidates or [])[:5]],
+                         "measured_aspect_ratio": spec.measured_aspect_ratio, "measured_aspect_error": spec.measured_aspect_error,
+                         "size_auto_accept": float(CFG.section("page").get("size_auto_accept", 0.6))})
         if styled and ref.page_index < len(styled.pages):
             sp = styled.pages[ref.page_index]
             item.update({"width_pt": sp.width_pt, "height_pt": sp.height_pt, "placement": _box_json(sp.placement) if sp.placement else None})
@@ -932,7 +946,9 @@ class OutputIn(BaseModel):
 def add_output(job_id: str, body: OutputIn) -> dict[str, Any]:
     """給已完成（或正在處理）的工作加一種輸出格式：只跑⑥輸出與⑦驗證，沿用①～⑤的產物、使用者拉的四角與所有修正，不必重新上傳。
     完成後 /report 的 outputs、/download/{格式}、/pages 的 result_images 都有新格式；狀態的 outputs 列出所有格式。
-    這個格式已經有了就直接回現況（不重做）。輸出失敗時工作本身不算失敗，原因在狀態的 output_errors。"""
+    這個格式已經有了就直接回現況（不重做）。輸出失敗時工作本身不算失敗，原因在狀態的 output_errors。
+    工作失敗或中斷了（沒有可以沿用的①～⑤）：回 409 與白話說明，格式清單不變、也不重跑。
+    工作正在跑時：狀態維持「處理中」、進度不歸零，這一次跑完接著只跑⑥⑦，全部做完才回報完成。"""
     _job(job_id)
     try:
         fmt = OutputFormat(body.format.strip())
@@ -944,6 +960,8 @@ def add_output(job_id: str, body: OutputIn) -> dict[str, Any]:
         JOBS.add_output(job_id, fmt)
     except KeyError:
         raise HTTPException(404, "找不到這份工作（可能已過保留期限而刪除）。")
+    except JobNotFinished as e:  # 失敗或中斷的工作：不加格式、不重跑
+        raise HTTPException(409, str(e))
     return JOBS.status(job_id)
 
 

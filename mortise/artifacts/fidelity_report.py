@@ -84,3 +84,4 @@ class FidelityReport(Model):
     notes: list[str] = []
     target_render: Optional[BlobRef] = None  # 7B 目標驗證渲染出來的 PDF（前端疊圖預覽用）
     format_reports: list[FormatReport] = []  # PowerPoint 以外各輸出格式的目標驗證結果
+    format_scores: dict[str, float] = {}  # 各輸出格式自己的分數（OutputFormat.value → 0 到 1，各頁平均）。網頁與成績單讀這個，不必解析 notes

@@ -140,7 +140,11 @@ describe("App", () => {
           return json(job());
         }
         if (url.endsWith("/api/jobs/j1/pages")) return json([{ page: 1, width_pt: 595, height_pt: 842, images: { original: "", result: "", overlay: "" }, elements: "" }]);
-        if (url.endsWith("/api/jobs/j1/report")) return json({ overall_score: 0.9, notes: [], outputs: outputs.map((format) => ({ format, vector_count: 3 })) });
+        if (url.endsWith("/api/jobs/j1/report")) {
+          // Each format has its own score; the overall score follows the weakest one.
+          const own: Record<string, number> = { pdf: 0.7, svg: 0.9 };
+          return json({ overall_score: outputs.length > 1 ? 0.72 : 0.7, notes: [], outputs: outputs.map((format) => ({ format, vector_count: 3, score: own[format] })) });
+        }
         return base(input);
       }),
     );
@@ -149,6 +153,8 @@ describe("App", () => {
     try {
       render(<App />);
       expect(await screen.findByTestId("download-pdf")).toHaveTextContent("Download");
+      expect(screen.getByTestId("score")).toHaveTextContent("70%");
+      expect(screen.queryByTestId("score-overall")).toBeNull(); // one format: no separate overall score
       const fmt = screen.getByRole("combobox", { name: "Output format" });
       await vi.waitFor(() => expect(within(fmt).getByRole("option", { name: "Editable PDF (.pdf)" })).toBeInTheDocument());
       // The formats list of this test has no Word: offer it like the server would.
@@ -162,6 +168,55 @@ describe("App", () => {
       expect(await screen.findByTestId("download-svg")).toHaveTextContent("Download SVG");
       expect(screen.getByTestId("download-svg")).toHaveAttribute("href", "/api/jobs/j1/download/svg");
       expect(screen.getByTestId("download-pdf")).toHaveTextContent("Download Editable PDF");
+      // The score is the format on screen's own score; the overall score (weakest format) is shown apart.
+      expect(screen.getByTestId("score")).toHaveTextContent("90%");
+      expect(screen.getByTestId("score-overall")).toHaveTextContent("All formats together: 72%");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("shows the guessed paper size of a photo and sends the size picked from the list as a correction", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const base = mockServer();
+    const calls: { method: string; url: string; body?: string }[] = [];
+    const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "Content-Type": "application/json" } });
+    const job = { job_id: "j2", filename: "photo.jpg", status: "done", progress: 1, stage: null, stage_name: null, page: null, pages: 1, error: null,
+      rounds: [], corrections: 0, intent: { outputs: ["pdf"], known_size: null, target_size: null }, created_at: 0, allow_training: false, outputs: ["pdf"] };
+    const page = { page: 1, width_pt: 595.28, height_pt: 841.89, source_width_pt: 595.28, source_height_pt: 841.89, images: { original: "", result: "", overlay: "" }, elements: "",
+      input_type: "photo", size_basis: "standard", size_name: "A4 直", size_inferred: true, size_confidence: 0.39, size_auto_accept: 0.6,
+      size_candidates: [{ name: "A4 直", width_pt: 595.28, height_pt: 841.89, confidence: 0.39, verdict: "snapped" }, { name: "A5 直", width_pt: 419.53, height_pt: 595.28, confidence: 0.2 }] };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        calls.push({ method, url, body: typeof init?.body === "string" ? init.body : undefined });
+        if (url.endsWith("/api/jobs/j2") && method === "GET") return json(job);
+        if (url.endsWith("/api/jobs/j2/corrections") && method === "POST") return json(job);
+        if (url.endsWith("/api/jobs/j2/pages")) return json([page]);
+        if (url.endsWith("/api/jobs/j2/report")) return json({ overall_score: 0.7, notes: [], outputs: [{ format: "pdf", vector_count: 0, score: 0.7 }] });
+        return base(input);
+      }),
+    );
+    window.history.replaceState(null, "", "/?job=j2");
+    try {
+      render(<App />);
+      expect(await screen.findByTestId("size-guess-value")).toHaveTextContent("A4 portrait · 210 × 297 mm");
+      expect(screen.getByTestId("size-confirm")).toHaveTextContent("Only 39% sure");
+      const pick = screen.getByRole("combobox", { name: "Change the paper size" });
+      expect(within(pick).getByRole("option", { name: "A5 portrait (148 × 210 mm)" })).toBeInTheDocument();
+      fireEvent.change(pick, { target: { value: "0" } });
+      await vi.waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/jobs/j2/corrections"))).toBe(true));
+      const sent = JSON.parse(calls.find((c) => c.url.endsWith("/corrections"))!.body!);
+      expect(sent).toEqual([{ field: "size", value: { width: 148, height: 210, unit: "mm" } }]);
+      expect(calls.some((c) => c.method === "POST" && /\/api\/jobs$/.test(c.url))).toBe(false); // nothing uploaded again
     } finally {
       window.history.replaceState(null, "", "/");
     }

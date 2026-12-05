@@ -46,9 +46,9 @@ _HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b
 _AVIF_BRANDS = {b"avif", b"avis"}
 
 HEIC_MESSAGE = ("這是 iPhone 預設的 HEIC 照片格式，目前還不能直接處理，請先轉成 JPEG 再上傳。"
-                "最簡單的做法：在網頁上用「拍照」或「選擇檔案」上傳，瀏覽器能轉的話會自動轉成 JPEG；"
-                "或在 iPhone 的「設定」>「相機」>「格式」選「最相容」，之後拍的照片就是 JPEG。"
-                "已經拍好的照片可以在 Mac 用「預覽程式」打開，再「輸出」成 JPEG。")
+                "在電腦上：Mac 可以用「預覽程式」打開照片，選「檔案」>「輸出⋯」，格式選「JPEG」。"
+                "在手機上：用網頁上傳時，瀏覽器能轉的話會自動轉成 JPEG（手機的網頁另有「拍照」按鈕可以直接拍）；"
+                "也可以在 iPhone 的「設定」>「相機」>「格式」選「最相容」，之後拍的照片就是 JPEG。")
 AVIF_MESSAGE = "這是 AVIF 影像格式，目前還不能直接處理，請先轉成 JPEG 或 PNG 再上傳。"
 
 

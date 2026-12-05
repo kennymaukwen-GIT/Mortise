@@ -129,7 +129,7 @@ e2e 其他環境變數：`E2E_API`（後端網址）、`MORTISE_SHOTS`（截圖�
 - **回饋**：結果卡片有「為第 n 頁評分」（1–5 顆星，點了就送；方向鍵只移動星星，停 1.5 秒、按 Enter 或離開星星才送一筆；同分不重送）；修正對話框有「這個是對的」（送 {page, element_id, correct: true}：校準信心值需要的「看過、沒改」資料）與「這裡錯了」（勾選問題＋一句說明，送 POST /feedback，標成「這個元素錯了」）；
   頁面選單有「回報這一頁的問題」。送出後顯示「已記下」與這份工作的回饋數；說明修改會被鎖住、這份工作有沒有同意用於改善辨識。
   File 選單「匯出這份工作的回饋」下載 `<檔名>.mortise-feedback.zip`（原檔、回饋、還原度報告、說明；不需要同意）。
-- **手機**：觸控螢幕上多一個「拍照」按鈕（`capture="environment"` 直接開相機）；「選擇檔案」的清單 JPEG 排第一、不列 HEIC（讓 iPhone 交出 JPEG）。
+- **手機**：觸控螢幕上多一個「拍照」按鈕（`accept="image/jpeg,image/png" capture="environment"` 直接開相機）；「選擇檔案」的清單 JPEG 排第一、不列 HEIC（讓 iPhone 交出 JPEG）。
   收到 HEIC 時，瀏覽器解得開（Safari）就先轉成 JPEG，解不開就白話說明怎麼改；長邊超過 4096 像素的 JPEG 先在手機上縮小、轉正，
   保留第②步用得到的相機資料（lib/imagePrep.ts、lib/exif.ts）。Account 選單「在手機上開啟」顯示 `python -m mortise serve --lan` 的手機網址與 QR code。
 - **一份工作多種格式**：轉完後只換「轉換為」（檔案、原始尺寸、輸出尺寸都沒變）再按 CONVERT，就對同一份工作加格式（POST /outputs，只跑⑥⑦），
@@ -147,7 +147,7 @@ e2e 其他環境變數：`E2E_API`（後端網址）、`MORTISE_SHOTS`（截圖�
 - Word 的預覽與分數都來自中性渲染，即使裝了 LibreOffice（見上表；已提出約定修改請求）。
 - 雙指縮放只用滑鼠滾輪與拖曳測過，沒有在觸控裝置上實測；canvas 面積上限是為 iOS Safari 設的，也沒在 iOS 實機測。
 - 從 Account 重新開啟的工作沒有本機檔案，所以不能改尺寸重轉（只能加輸出格式）。
-- 手機流程只在 Chromium 模擬 iPhone 13 測過，沒有在 iPhone 實機、iOS Safari 測；iOS 對 HEIC 與 `accept` 的行為只查到錯誤回報摘要（docs/mobile.md 標「需查證」）。
+- 手機流程只在 Chromium 模擬 iPhone 13 測過，沒有在 iPhone 實機、iOS Safari 測；iOS 對 HEIC 與 `accept` 的行為是讀 WebKit 原始碼與 commit 查證的（docs/mobile.md 第 3 節），「拍照」改成 `image/jpeg,image/png` 後相機是否照樣直接打開要實機確認。
 - 加密的 PDF 只會提示先移除密碼，沒有輸入密碼的欄位。
 - 伺服器的錯誤與問題說明是中文文字；前端用規則對應到雙語訊息，認不得的就顯示通用訊息加伺服器原文（已請後端改帶錯誤代碼）。
 - 沒有 EXIF、內容平坦的 JPEG 截圖會被後端判成照片而改變顏色（①②的問題，不在前端範圍；已回報）。

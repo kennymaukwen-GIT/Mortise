@@ -17,7 +17,7 @@ function jpegFile(name: string, exif?: Uint8Array<ArrayBuffer>): File {
 }
 
 /** Fake decoder: a picture of the given (upright) size; toJpeg records what was asked and returns a tiny JPEG. */
-function fakeDeps(width: number, height: number, opts: { fail?: boolean } = {}) {
+function fakeDeps(width: number, height: number, opts: { fail?: boolean; drawFailAbove?: number } = {}) {
   const calls: { width: number; height: number; quality: number }[] = [];
   let closed = 0;
   const deps: PrepDeps = {
@@ -28,6 +28,8 @@ function fakeDeps(width: number, height: number, opts: { fail?: boolean } = {}) 
         height,
         async toJpeg(w, h, quality) {
           calls.push({ width: w, height: h, quality });
+          // Like iOS running out of canvas memory: canvas.toBlob gives null above some size.
+          if (opts.drawFailAbove != null && w * h > opts.drawFailAbove) throw new Error("canvas.toBlob failed");
           return new Blob([new Uint8Array([0xff, 0xd8]), JPEG_BODY], { type: "image/jpeg" });
         },
         close() {
@@ -112,5 +114,26 @@ describe("imagePrep", () => {
     // A JPEG that cannot be decoded is passed on unchanged (the preview reports a broken file).
     const bad = jpegFile("bad.jpg");
     expect((await preparePicture(bad, fakeDeps(1, 1, { fail: true }).deps)).file).toBe(bad);
+  });
+
+  it("sends the original JPEG when the browser cannot draw the smaller copy", async () => {
+    const exif = buildExifSegment({ orientation: 6, make: "Fictional", model: "Phone 1", focalLength: [686, 100], focal35: 24, pixelX: 8064, pixelY: 6048 });
+    const big = jpegFile("IMG_0004.JPG", exif);
+    const f = fakeDeps(6048, 8064, { drawFailAbove: 0 });
+    const r = await preparePicture(big, f.deps);
+    expect(r.file).toBe(big); // the original file, untouched (the server takes it up to its size limit)
+    expect(r.info).toMatchObject({ kind: "jpeg", changed: false, shrinkFailed: true, from: [6048, 8064] });
+    expect(f.closed()).toBe(1);
+  });
+
+  it("converts a HEIC at half size when the full size cannot be drawn, and explains when nothing can", async () => {
+    const f = fakeDeps(4032, 3024, { drawFailAbove: 4_000_000 });
+    const r = await preparePicture(new File([HEIC], "IMG_0005.HEIC", { type: "image/heic" }), f.deps);
+    expect(f.calls.map((c) => [c.width, c.height])).toEqual([
+      [4032, 3024],
+      [2016, 1512],
+    ]);
+    expect(r.info).toMatchObject({ kind: "heic", changed: true, convertedFromHeic: true, to: [2016, 1512] });
+    await expect(preparePicture(new File([HEIC], "IMG_0006.HEIC"), fakeDeps(4032, 3024, { drawFailAbove: 0 }).deps)).rejects.toBeInstanceOf(PrepError);
   });
 });

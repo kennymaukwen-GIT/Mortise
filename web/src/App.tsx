@@ -9,7 +9,7 @@ import { Stage } from "./components/Stage";
 import type { Lang } from "./i18n/dict";
 import { I18nProvider, useI18n } from "./i18n/I18n";
 import { DEFAULT_ACCEPTED, DEFAULT_MAX_FILE_MB, FALLBACK_PAGE_SIZES, FORMAT_LABELS_EN, formatName } from "./lib/catalog";
-import { pickerAccept } from "./lib/files";
+import { CAMERA_ACCEPT, pickerAccept } from "./lib/files";
 import type { PrepInfo } from "./lib/imagePrep";
 import * as storage from "./lib/storage";
 import type { RecentJob } from "./lib/storage";
@@ -101,9 +101,11 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
       const mb = (n: number) => (n / (1024 * 1024)).toFixed(1);
       const px = (p: [number, number] | null) => (p ? `${p[0]} × ${p[1]}` : "—");
       setToast(
-        info.convertedFromHeic
-          ? t("prep.heic", { after: mb(info.bytesAfter) })
-          : t("prep.shrunk", { from: px(info.from), to: px(info.to), before: mb(info.bytesBefore), after: mb(info.bytesAfter) }),
+        info.shrinkFailed
+          ? t("prep.notShrunk", { size: mb(info.bytesBefore) })
+          : info.convertedFromHeic
+            ? t("prep.heic", { after: mb(info.bytesAfter) })
+            : t("prep.shrunk", { from: px(info.from), to: px(info.to), before: mb(info.bytesBefore), after: mb(info.bytesAfter) }),
       );
     },
     [t],
@@ -230,7 +232,7 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
           className="visually-hidden"
           tabIndex={-1}
           aria-hidden="true"
-          accept="image/*"
+          accept={CAMERA_ACCEPT}
           capture="environment"
           data-testid="camera-input"
           onChange={(e) => {
@@ -266,6 +268,7 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
           onConvert={() => formatsReady && void ctl.convert()}
           onConvertAgain={ctl.convertAgain}
           feedback={feedback}
+          onCorrect={ctl.correct}
         />
       </main>
 

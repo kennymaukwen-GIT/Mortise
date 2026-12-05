@@ -394,8 +394,11 @@ def _table(page: int, rg, W: float) -> TableRegion:
     g = rg.table
     xs = sorted(float(x) / W for x in g.v_lines)
     ys = sorted(float(y) / W for y in g.h_lines)
-    q = Quad.from_rect(xs[0], ys[0], xs[-1], ys[-1]) if xs and ys else Quad.from_rect(rg.bbox[0] / W, rg.bbox[1] / W, rg.bbox[2] / W, rg.bbox[3] / W)
-    segments = [(xs[0], y, xs[-1], y) for y in ys] + [(x, ys[0], x, ys[-1]) for x in xs] if g.has_ruling else []
+    # 防呆：有框表格要有至少兩條橫線、兩條直線才能定出範圍與格線（regions 已保證；萬一沒有，用區塊的外框、不畫格線，
+    # 不讓一張表的資料不全害整頁改成以圖片輸出）
+    full = len(xs) >= 2 and len(ys) >= 2
+    q = Quad.from_rect(xs[0], ys[0], xs[-1], ys[-1]) if full else Quad.from_rect(rg.bbox[0] / W, rg.bbox[1] / W, rg.bbox[2] / W, rg.bbox[3] / W)
+    segments = [(xs[0], y, xs[-1], y) for y in ys] + [(x, ys[0], x, ys[-1]) for x in xs] if g.has_ruling and full else []
     return TableRegion(id=make_element_id(page, "tbl", q, f"{len(xs)}x{len(ys)}"), quad=q, h_lines=ys, v_lines=xs, ruled=g.has_ruling, segments=segments, confidence=rg.confidence, z=10 + rg.z)
 
 

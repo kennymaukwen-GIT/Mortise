@@ -9,7 +9,7 @@ import { hasCjk } from "../lib/errors";
 import type { LocalDoc } from "../lib/localDoc";
 import { loadServerImage, renderKind } from "../lib/serverImages";
 import { fmtMm, widthBucket } from "../lib/units";
-import { detectedSizeMm, pageGeometry } from "../state/derive";
+import { detectedSizeMm, pageGeometry, sizeGuess, sizeNameFor } from "../state/derive";
 import { cornersCorrection } from "../lib/quad";
 import { confirmedElements, PAGE_TAGS } from "../state/feedback";
 import type { FeedbackState } from "../state/useFeedback";
@@ -553,6 +553,7 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
 
   const showNav = total > 0 && state.phase !== "empty" && state.phase !== "opening";
   const detected = isDone && !state.jobHadOriginSize ? detectedSizeMm(state.pages?.[0]) : null;
+  const detectedName = isDone ? (sizeGuess(state.pages?.[0])?.name ?? "") : "";
   const uploading = state.phase === "uploading";
   const pct = Math.round((uploading ? (state.progress.upload ?? 0) : state.progress.fraction) * 100);
   const prog = state.progress;
@@ -681,7 +682,13 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
             <span className="chip chip--score" data-testid="frame-score">
               {state.score != null ? t("done.score", { pct: Math.round(state.score * 100) }) : t("done.scoreNone")}
             </span>
-            {detected && <span className="chip">{t("done.detected", { w: fmtMm(detected.w), h: fmtMm(detected.h) })}</span>}
+            {detected && (
+              <span className="chip" data-testid="detected-size">
+                {detectedName
+                  ? t("done.detectedNamed", { name: sizeNameFor(detectedName, lang), w: fmtMm(detected.w), h: fmtMm(detected.h) })
+                  : t("done.detected", { w: fmtMm(detected.w), h: fmtMm(detected.h) })}
+              </span>
+            )}
             {prog.background && (
               <span className="chip chip--busy" role="status">
                 <span className="spinner spinner--inline" aria-hidden="true" /> {t("done.updating")}

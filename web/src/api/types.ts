@@ -129,6 +129,27 @@ export interface PageInfo {
   quad_status?: string | null;
   /** URL of GET /api/jobs/{id}/pages/{n}/geometry. */
   geometry?: string;
+  /** Photos: the standard size the page was snapped to ("A4 直"); empty for non-standard or user sizes. */
+  size_name?: string;
+  /** Photos: user | standard | measured | assumed; empty for PDFs and screenshots. */
+  size_basis?: string;
+  /** Photos: the size is a guess (not typed by the user, not stored in the file). */
+  size_inferred?: boolean;
+  /** Photos: size candidates; the first one carries the verdict (snapped, ambiguous, near, nonstandard, assumed, user). */
+  size_candidates?: SizeCandidate[];
+  /** Photos: measured height ÷ width before snapping. */
+  measured_aspect_ratio?: number | null;
+  measured_aspect_error?: number | null;
+  /** Below this size confidence the user should confirm the size. */
+  size_auto_accept?: number;
+}
+
+export interface SizeCandidate {
+  name: string;
+  width_pt: number;
+  height_pt: number;
+  confidence: number;
+  verdict?: string;
 }
 
 /** A point in source-image pixels: [x, y]. */
@@ -305,6 +326,8 @@ export interface OutputSummary {
   notes: string[];
   /** svg_assets only: number of vector graphics in the zip (0 = only a README). */
   vector_count?: number | null;
+  /** This format's own fidelity (0..1). The report's overall_score is the weakest format's (plus a little of the mean). */
+  score?: number | null;
 }
 
 export interface FidelityReportJson {

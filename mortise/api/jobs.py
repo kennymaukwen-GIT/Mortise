@@ -42,6 +42,7 @@ class Progress:
     run_count: int = 0
     run_start: int = 0  # 這一次執行的第一則事件在 events 裡的位置（重跑時進度串流從這裡開始送）
     peak: float = 0.0  # 這一次執行到目前為止的最高進度（⑦提出修正時會從⑤再跑一輪，對外的進度不倒退）
+    chained: bool = False  # 下一次執行是緊接著上一次的（同一份工作在跑的時候又加了格式）：進度不歸零
 
     def fraction(self) -> float:
         """整體進度（0 到 1），同一次執行中不會倒退：③以前逐頁計，之後逐階段計。"""
@@ -68,6 +69,11 @@ class _Cancelled(Exception):
 
 
 INTERRUPTED = "伺服器在處理這份檔案時中斷（例如重新啟動），請重新轉換。"
+NOT_FINISHED = "這份工作沒有完成（處理失敗或中斷），不能再加輸出格式。請重新轉換一次。"
+
+
+class JobNotFinished(Exception):
+    """工作失敗或中斷了：不能加輸出格式（API 回 409）。"""
 
 
 # ---------------------------------------------------------------------- 後加的輸出格式
@@ -102,6 +108,34 @@ def job_outputs(pipe: Pipeline) -> list[OutputFormat]:
         fmt = OutputFormat(f)
         if fmt not in out:
             out.append(fmt)
+    return out
+
+
+def format_scores(report: Any, formats: list[OutputFormat]) -> dict[str, float]:
+    """各輸出格式自己的還原度（0 到 1）。
+
+    為什麼要有：⑦的整體分數（overall_score）以最差的格式為準（見 s7_verify 開頭「整體分數」），
+    加了一種較難的格式（例如 PowerPoint）之後整體分數會掉很多，但畫面上看的 PDF 其實沒變（審查實測 0.70 → 0.38）。
+    網頁要顯示「畫面上那個格式」自己的分數，所以這裡把各格式的分數取出來。
+    只有一種格式時，整體分數就是那個格式的分數。多種格式時，⑦目前只把各格式的分數寫在 notes 的第一行
+    （「各格式的分數：可編輯 PDF 0.702；Word（版面固定） 0.808。…」，小數三位），這裡從那一行讀回來；
+    讀不到的格式（⑦沒有分數）不列。⑦的報告若直接存了各格式的分數（format_scores 欄位），優先用那個。"""
+    import re
+
+    from ..stages import s7_verify
+
+    direct = getattr(report, "format_scores", None)
+    if isinstance(direct, dict) and direct:
+        return {f.value: float(direct[f.value]) for f in formats if direct.get(f.value) is not None}
+    if len(formats) == 1:
+        return {formats[0].value: report.overall_score} if report.overall_score is not None else {}
+    line = next((n for n in report.notes if n.startswith("各格式的分數：")), "")
+    out: dict[str, float] = {}
+    for fmt in formats:
+        label = s7_verify._LABEL.get(fmt, fmt.value)
+        m = re.search(r"(?:：|；)" + re.escape(label) + r" (\d+(?:\.\d+)?)", line)
+        if m:
+            out[fmt.value] = float(m.group(1))
     return out
 
 
@@ -213,7 +247,31 @@ class JobPipeline(Pipeline):
                      [self.store.hash_of(f"s6/{f.value}") for f in intent.outputs], self._round_no)
         originals = [self.store.load(f"s6/{f.value}", OutputFile) for f in intent.outputs]
         report, _ = self._cached(7, "s7/fidelity_report", FidelityReport, k7, lambda: self._verify(originals))
+        self._note_round(report)
         return report
+
+    def _note_round(self, report) -> None:
+        """⑦重新驗證過全部格式：在工作狀態的 rounds 後面記一筆（同一個輪次、這一次的分數、驗證了哪些格式、added_output），
+        讓 rounds 的最後一筆與報告的 overall_score 一致（之前的紀錄保留，看得出分數是加了哪個格式才變的）。
+        重新讀一次 job.json 再寫：正在處理時送來的修正單由另一個 Pipeline 寫進去，直接用這裡手上（舊的）state 存檔會把它蓋掉。"""
+        try:
+            fresh = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        rounds = fresh.get("rounds") or []
+        if not rounds:
+            return
+        formats = [f.value for f in job_outputs(self)]
+        last = rounds[-1]
+        if last.get("score") == report.overall_score and last.get("outputs", formats) == formats:
+            return  # 沒有變（例如後加的格式輸出失敗，⑦沿用原本的結果）
+        rounds.append({"round": last.get("round", 0), "score": report.overall_score, "proposed": len(report.corrections_proposed),
+                       "outputs": formats, "added_output": True})
+        fresh["rounds"] = rounds
+        self.state["rounds"] = rounds
+        from ..pipeline.store import atomic_write_text
+
+        atomic_write_text(self._state_path, json.dumps(fresh, ensure_ascii=False, indent=1))
 
 
 def _export_error(fmt: OutputFormat, e: Exception) -> str:
@@ -242,6 +300,8 @@ class JobManager:
         self.progress: dict[str, Progress] = {}
         self.lock = threading.Lock()
         self.running: set[str] = set()
+        # 正在跑的工作又要求再跑一次（加格式、送修正）：記下來，這一次跑完立刻接著跑（值：是否只跑⑥⑦；只要有一次要整份重跑就整份）
+        self.waiting: dict[str, bool] = {}
         self.deleting: set[str] = set()  # 已要求刪除、但流水線還在跑的工作：對外當作已經不存在，停下來後立刻刪掉檔案
 
     # ---------- 建立與查詢 ----------
@@ -301,6 +361,12 @@ class JobManager:
     def submit(self, job_id: str, outputs_only: bool = False) -> None:
         with self.lock:
             prog = self.progress.setdefault(job_id, Progress())
+            if job_id in self.running:
+                # 正在跑：不動對外的狀態與進度（仍是「處理中」，不歸零），這一次跑完接著再跑（見 _run 的 finally）。
+                self.waiting[job_id] = outputs_only and self.waiting.get(job_id, True)
+                if not outputs_only:  # 送了修正、要整份重跑：之後連上的進度串流從這裡開始，不先收到前面的事件
+                    prog.run_start = len(prog.events)
+                return
             prog.status = "queued"
             prog.error = None
             prog.stage, prog.page, prog.peak = 0, None, 0.0
@@ -309,11 +375,16 @@ class JobManager:
 
     def add_output(self, job_id: str, fmt: OutputFormat) -> bool:
         """給工作加一種輸出格式：只跑⑥⑦，沿用①～⑤的產物（四角與所有修正都保留）。
-        工作還在跑時，排在這一次執行之後。這個格式已經有了（上傳時選的、或之前加過的）就不做任何事，回傳 False。"""
+        工作還在跑時，排在這一次執行之後。這個格式已經有了（上傳時選的、或之前加過的）就不做任何事，回傳 False。
+        工作失敗或中斷了：丟出 JobNotFinished（不改格式清單、不重跑）。"""
         pipe = self.pipeline(job_id)
         with self.lock:
             if fmt in job_outputs(pipe):
                 return False
+            prog = self.progress.get(job_id)
+            word = prog.status if prog else pipe.state.get("status")
+            if word not in ("done", "queued", "running") or (prog is None and word != "done"):
+                raise JobNotFinished(NOT_FINISHED)  # 伺服器重新啟動前沒跑完的工作，job.json 停在 running：也算中斷
             data = _read_added(pipe.dir)
             data["formats"].append(fmt.value)
             data["errors"].pop(fmt.value, None)  # 之前加過但失敗：重新試
@@ -329,15 +400,18 @@ class JobManager:
 
     def _run(self, job_id: str, outputs_only: bool = False) -> None:
         with self.lock:
-            if job_id in self.running:  # 同一份工作不同時跑兩次：跑完再跑一次
-                self.pool.submit(self._run_later, job_id, outputs_only)
+            if job_id in self.running:  # 同一份工作不同時跑兩次：這一次跑完再接著跑（見 finally）
+                self.waiting[job_id] = outputs_only and self.waiting.get(job_id, True)
                 return
             if job_id in self.deleting or not (self.root / job_id / "job.json").exists():  # 排隊時就被刪除了
                 self.progress.pop(job_id, None)
                 return
             self.running.add(job_id)
-        prog = self.progress[job_id]
-        prog.status, prog.started_at, prog.stage, prog.page, prog.peak = "running", time.time(), 0, None, 0.0
+            prog = self.progress.setdefault(job_id, Progress())
+            chained, prog.chained = prog.chained, False
+        prog.status, prog.started_at, prog.stage, prog.page = "running", time.time(), 0, None
+        if not (chained and outputs_only):  # 緊接著上一次、只跑⑥⑦：進度接著上一次，不歸零
+            prog.peak = 0.0
         prog.run_count += 1
         holder: dict[str, Pipeline] = {}
 
@@ -362,34 +436,45 @@ class JobManager:
                 count_pages()
             prog.events.append({**e, "t": round(time.time(), 3), "progress": round(prog.fraction(), 3)})
 
+        result, error = "done", None
         try:
             pipe = JobPipeline(self.root / job_id, cfg=self.cfg, on_event=on_event)
             holder["pipe"] = pipe
             count_pages()
             if outputs_only and pipe.outputs_ready():
-                pipe.run_outputs()  # 加輸出格式：只跑⑥⑦（工作沒完成、或產物不齊時改成完整重跑，①～⑤有快取的照樣沿用）
+                pipe.run_outputs()  # 加輸出格式：只跑⑥⑦
+            elif outputs_only and pipe.state.get("status") == "failed":
+                # 加格式時這份工作已經失敗了（例如加格式時正在跑的那一次失敗）：不整份重跑，後加的格式拿掉並記下原因
+                for fmt in pipe._extra_formats():
+                    _drop_added(pipe.dir, fmt, NOT_FINISHED)
+                raise PipelineError(pipe.state.get("error") or NOT_FINISHED)
             else:
-                pipe.run()
-            prog.status = "done"
+                pipe.run()  # 工作還沒跑完過（例如中斷後產物不齊）：整份跑，①～⑤有快取的照樣沿用
         except PipelineError as e:
-            prog.status, prog.error = "failed", str(e)
+            result, error = "failed", str(e)
         except _Cancelled:
-            prog.status, prog.error = "failed", "這份工作已被刪除。"
+            result, error = "failed", "這份工作已被刪除。"
         except Exception as e:  # 未預期的錯誤：記下來，不讓執行緒池掛掉
-            prog.status, prog.error = "failed", f"處理時發生未預期的錯誤：{e}"
+            result, error = "failed", f"處理時發生未預期的錯誤：{e}"
         finally:
-            prog.finished_at = time.time()
-            prog.events.append({"status": prog.status, "t": round(time.time(), 3), "progress": round(prog.fraction(), 3), "error": prog.error})
             with self.lock:
                 self.running.discard(job_id)
                 remove = job_id in self.deleting
+                again = None if remove else self.waiting.pop(job_id, None)
+                if remove:
+                    self.waiting.pop(job_id, None)
+                prog.finished_at = time.time()
+                if again is None:
+                    prog.status, prog.error = result, error
+                else:
+                    # 跑的時候又加了格式或送了修正：不對外宣告完成（網頁會以為新格式沒做出來），排隊接著跑；結果以最後一次為準
+                    prog.status, prog.chained = "queued", True
+            if again is None:
+                prog.events.append({"status": prog.status, "t": round(time.time(), 3), "progress": round(prog.fraction(), 3), "error": prog.error})
+            else:
+                self.pool.submit(self._run, job_id, again)
             if remove:
                 self._remove(job_id)
-
-    def _run_later(self, job_id: str, outputs_only: bool = False) -> None:
-        while job_id in self.running:
-            time.sleep(0.2)
-        self._run(job_id, outputs_only)
 
     # ---------- 回饋 ----------
     def save_feedback(self, job_id: str, feedback: dict[str, Any]) -> Path:
@@ -490,6 +575,7 @@ class JobManager:
         with self.lock:
             self.progress.pop(job_id, None)
             self.deleting.discard(job_id)
+            self.waiting.pop(job_id, None)
 
     def purge_expired(self, now: Optional[float] = None) -> list[str]:
         now = now or time.time()

@@ -88,3 +88,21 @@ def test_export_keeps_both_word_files(tmp_path):
     written = pipe.export_to(tmp_path / "out")
     docx = sorted(p.name for p in written if p.suffix == ".docx")
     assert len(docx) == 2 and len(set(docx)) == 2, docx
+
+
+def test_correction_sent_while_running_is_not_lost(tmp_path):
+    """工作正在跑時送來的修正單由另一個 Pipeline 實例寫進 job.json；正在跑的那一個寫回自己的 state 時不能把它蓋掉。
+    這個實例自己清掉的修正單（評測會這樣做）不會被加回來。"""
+    src = Path(__file__).parent / "fixtures" / "slide_basic.pdf"
+    running = Pipeline(tmp_path / "job")
+    running.start(src, "slide_basic.pdf", Intent())
+    api = Pipeline(tmp_path / "job")  # 網頁送修正單時 API 用的新實例
+    fix = user_correction(5, "font_size_pt", 18.0, "p1-tb-x", 0)
+    api.add_corrections([fix])
+    running.state["status"] = "done"
+    running._save_state()  # 正在跑的那一個拿著舊的 state 寫回
+    again = Pipeline(tmp_path / "job")
+    assert [c.new_value for c in again.corrections] == [18.0] and again.state["status"] == "done"
+    again.state["corrections"] = []  # 評測清空修正單
+    again._save_state()
+    assert Pipeline(tmp_path / "job").corrections == []

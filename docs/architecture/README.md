@@ -37,12 +37,12 @@
 
 | 步驟 | 做什麼 | 工具 | 狀態 |
 |---|---|---|---|
-| s1.sniff | 以內容判斷檔案類型（PDF、PNG、JPEG），檢查大小上限 | 演算法 | 完成 |
+| s1.sniff | 以內容判斷檔案類型（PDF、PNG、JPEG），檢查大小上限；認得 HEIC／HEIF／AVIF（以 ftyp 檔頭判斷，不看副檔名），回白話說明（電腦、手機分開說）、不建立工作 | 演算法 | 完成 |
 | s1.open | 開檔；有密碼或損壞時給白話錯誤 | 演算法 | 完成 |
 | s1.classify | 逐頁判斷原生、掃描、混合 PDF；影像判斷截圖或照片（相機 EXIF） | 演算法 | 完成 |
 | s1.fake_native | 假原生初判：不可見文字層、缺 Unicode 對照、文字轉外框 | 演算法 | 完成 |
 | s1.metadata | Producer、Creator 等中繼資料 | 演算法 | 完成 |
-| — | HEIC、TIFF、WebP；惡意檔案掃描；隔離環境解析 | 演算法 | 規劃 |
+| — | 伺服器端讀 HEIC（解碼器 libheif／libde265 是 LGPL、x265 是 GPL，待決定；網頁目前在瀏覽器裡先轉成 JPEG，見 `docs/mobile.md`）、TIFF、WebP；惡意檔案掃描；隔離環境解析 | 演算法 | 規劃 |
 
 ### ② 頁面（`mortise/stages/s2_page.py`、`mortise/recognition/page_geometry.py`、`page_size.py`）
 
@@ -52,8 +52,26 @@
 | s2.corners | 照片：四邊直線擬合找頁面四角（合成照片四角誤差 0.03 px）；找不到就以整張圖為頁面並請使用者拉四角 | 演算法 | 完成 |
 | s2.rectify | 透視攤平（由透視反推真實長寬比，誤差 < 0.05%），建立頁寬為 1 的座標系 | 演算法 | 完成 |
 | s2.enhance | 只對白紙類頁面去陰影、白平衡（彩色海報與深色投影片不做，做了會破壞顏色與對比） | 演算法 | 完成 |
-| s2.size | 使用者輸入優先，其次檔案內建，都沒有才依長寬比推論候選規格；判定 clear、ambiguous（預填第一名並請使用者確認）、nonstandard | 演算法 | 完成 |
+| s2.size | 使用者輸入優先，其次檔案內建，都沒有才依長寬比推論候選規格；判定 clear、ambiguous（預填第一名並請使用者確認）、nonstandard。照片另見下面「照片的頁面尺寸」 | 演算法 | 完成 |
 | — | 紙張彎曲去彎曲（UVDoc，MIT） | 小模型 | 規劃 |
+
+照片的頁面尺寸（`s2_page._photo_aspect`、`_photo_size`、`_whole_image_size`；`page_size.decide`；設定在 `[page]` 的 size_* 鍵）：
+
+1. 長寬比：由透視反推；EXIF 有 35mm 等效焦距、有相機廠牌型號、而且沒被裁切時（原始寬高的長寬比相符、影像是相機畫面比例）用已知焦距反推。
+   誤差分「窄」（平的紙，約 0.5%）與「寬」（裁切過、紙彎曲、四角是推估的）兩種情況混合。
+2. 吸附：長寬比在量測誤差容許範圍內（平的紙約 1.5%）而且規格家族信心值 ≥ 0.6，才吸附到標準規格（例如 210 × 297 mm）並重新攤平成標準長寬比。
+   兩個家族分不出來時 verdict 是 ambiguous（先用最接近的，請使用者選）；差太多或四角不可靠（框到兩張紙、紙超出畫面、低對比）時是 near（只提示最接近的規格，不重新攤平）。
+3. 照片量不出實際大小：A3、A4、A5、A6、B5、B4 長寬比幾乎一樣，一律先當 A4（文件照片最常見）；A4 的信心值約 0.60–0.62，正好在自動採用門檻 0.6，
+   所以 A5、B5、A6 的照片多半會被直接當成 A4，使用者要自己改（網頁結果卡片有「改成其他尺寸」可一鍵改）。
+4. 照片專用的補充規格在 `[page] size_photo_extra`（B5／B4 JIS、A6、Legal、16 開、8 開、5×7 吋相片、名片、信用卡大小）；
+   不放 4×6 吋相片：24×36 吋海報也是 2:3，放了會把海報以高信心判成 10 × 15 cm。
+5. 整張圖就是頁面（掃描 App 裁好的）：whole（整張圖的長寬比就是紙的）、maybe_page（不是相機比例、剛好符合某規格，信心最多 0.4）、
+   frame（相機原始畫面：不猜規格，長邊假設 297 mm、信心 0.05）。
+6. 使用者填的尺寸一定優先（寬高方向相反會對調並說明；長寬比和照片差很多時照用但提醒）。
+7. PageSpec 新欄位：size_name、size_basis（user／standard／measured／assumed）、size_inferred、measured_aspect_ratio、measured_aspect_error；
+   size_candidates 第一個的 verdict 是 snapped／ambiguous／near／nonstandard／assumed／user。API 的 `GET /api/jobs/{id}/pages` 全部交給網頁。
+8. 快取鍵包含 `[page_sizes]`（改規格表會重算②）。
+
 | — | 找不到頁面邊緣時由大型 AI 指出大概區域 | 大型 AI | 規劃 |
 
 ### ③ 辨識（`mortise/stages/s3_recognize.py`、`s3_image_line.py`、`mortise/recognition/`）
@@ -134,6 +152,7 @@
 | s7.compare | 文字一致、斷行一致、位置誤差、整頁相似度；表格逐格比對；旋轉文字框 | 演算法 | 完成 |
 | s7.propose | 開修正單：斷行不一致 → 調整框寬；位置偏移 → 平移；沒進步就退回上一版，最多 N 輪 | 演算法 | 完成 |
 | s7.neutral | 7A 中性驗證：用自家確定性渲染（ai_pdf）比對，檢查③④⑤ | 演算法 | 完成 |
+| s7.score | 各格式分數（存在 FidelityReport.format_scores）與整體分數（最差的格式為準）；③影像辨識失敗、整頁改以圖片輸出的頁面分數上限 0.3，notes 最前面寫明 | 演算法 | 完成 |
 | — | 差異歸因由 AI 在原因清單中選；PowerPoint 增益集取得真引擎影像 | 大型 AI | 規劃 |
 
 ## 四、平台與橫向元件
@@ -143,7 +162,10 @@
 | 執行器（快取、修正單、驗證迴圈、逐頁產物） | `mortise/pipeline/runner.py` | 完成 |
 | 產物儲存（內容雜湊、原子寫入） | `mortise/pipeline/store.py` | 完成 |
 | 設定檔（門檻、容差、吸附表、字型對應表、紙張規格表） | `mortise/config/default.toml` | 完成 |
-| 對外 API（上傳、進度串流、預覽、元素清單、修正、下載、回饋、刪除） | `mortise/api/` | 完成 |
+| 對外 API（上傳、進度串流、預覽、元素清單、修正、加輸出格式、下載、回饋、刪除；端點一覽在 `app.py` 開頭） | `mortise/api/` | 完成 |
+| 區網模式（`python -m mortise serve --lan`：手機連同一個 Wi-Fi 開網頁；終端機與網頁都有 QR code；沒有密碼、不是 HTTPS） | `mortise/serve.py`、`GET /api/lan`；說明在 `docs/mobile.md` | 完成 |
+| 一份工作加輸出格式（`POST /api/jobs/{id}/outputs`：只跑⑥⑦，四角與修正保留；正在跑時排在後面、狀態不倒退；失敗的工作回 409） | `mortise/api/jobs.py`（JobPipeline） | 完成（待執行器原生支援） |
+| ③同時只算一份（FreeType 字型物件不能多執行緒共用，兩份照片同時跑會當機） | `mortise/api/jobs.py` 的 `_RECOGNIZE_LOCK` | 完成（暫時做法：應改在 fontlib 加鎖） |
 | 保留期限（預設 30 天自動刪除） | `mortise/api/jobs.py` | 完成 |
 | AI 調度器（供應商轉接、編號標記圖、結構化回答、合法性檢查、快取、額度） | `mortise/ai/` | 完成 |
 | 評測與回饋（合成干擾、指標、批次評測、回饋存取、信心值校準、自動調參） | `mortise/eval/` | 完成 |

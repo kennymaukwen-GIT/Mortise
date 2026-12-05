@@ -1653,6 +1653,41 @@ input.field__input {
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
+.result-card__overall {
+  margin: -8px 0 0;
+  font-size: var(--fs-small);
+  color: var(--c-muted-light);
+}
+/* Photos: the guessed paper size and a picker for other likely sizes. */
+.result-card__size {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.result-card__size-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.result-card__size-value {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.result-card__size-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: #fff4e0;
+  color: #5a3a00;
+  font-size: var(--fs-small);
+}
+.pill-select--small select {
+  height: 36px;
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
 .result-card__warn {
   padding: 8px 12px;
   border-radius: 12px;

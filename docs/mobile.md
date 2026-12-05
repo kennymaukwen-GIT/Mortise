@@ -22,6 +22,9 @@ python -m mortise serve --lan
 - 連接埠被占用時：`python -m mortise serve --lan --port 8080`
 - 不加 `--lan`：只有這台 Mac 自己打得開（手機連不到），比較安全。
 - Mac 的防火牆開著時，第一次可能會問「是否允許 Python 接受連入連線」，要按「允許」手機才連得到。
+- **開著 VPN 時**：印出來的第一個網址可能是 VPN 的位址，手機連不到。請改用印出來的其他網址，或先關掉 VPN 再啟動。
+- 終端機的 QR code 掃不到時：終端機是深色背景、又沒有顏色（例如把畫面導到檔案）時會黑白顛倒，很多手機掃不到。把終端機換成淺色背景，或改掃網頁「帳號」選單 →「在手機上開啟」裡的 QR code。
+- 好幾支手機可以同時用：兩份照片同時處理時，第③步（辨識）一次只算一份，另一份排隊等，不會互相干擾（以前會讓伺服器當掉，已修好）。
 
 ## 2. 手機打開
 
@@ -37,38 +40,51 @@ python -m mortise serve --lan
 
 ## 3. iPhone 的照片格式（HEIC）
 
-iPhone 預設把照片存成 HEIC。**Mortise 的伺服器不收 HEIC**：能讀 HEIC 的元件（pillow-heif）裡面包了 LGPL 與 GPL 授權的程式庫，不能直接放進要商用的產品，所以沒有加。實際使用時：
+iPhone 預設把照片存成 HEIC。**Mortise 的伺服器不收 HEIC**：能讀 HEIC 的元件（pillow-heif）裡面包了 LGPL 與 GPL 授權的程式庫，不能直接放進要商用的產品，所以沒有加。好在大部分情況，iPhone 交給網頁的本來就是 JPEG：
 
-| 情況 | 會發生什麼 |
-|---|---|
-| 按「拍照」直接拍 | 交給網頁的是 JPEG（需查證，見下方資料） |
-| 按「選擇檔案」從相簿挑 | 網頁的選檔清單把 JPEG 排第一、完全不列 HEIC；依 WebKit 的錯誤回報，iOS 這時會自動轉成 JPEG 再交給網頁（需查證） |
-| 還是拿到 HEIC（例如從「檔案」App 挑） | Safari 看得懂 HEIC：網頁會在手機上先轉成 JPEG 再上傳，並顯示「已把 HEIC 照片轉成 JPEG」。看不懂 HEIC 的瀏覽器會顯示白話說明，請改用下面的方法 |
-| 用指令直接把 HEIC 傳給伺服器 | 伺服器回 422，訊息說明這是 HEIC、要怎麼改 |
+| 情況 | 會發生什麼 | 依據 |
+|---|---|---|
+| iPhone 按「拍照」直接拍 | iOS 一律交給網頁 JPEG（檔名 `image.jpg`），跟網頁怎麼寫無關；但**不帶相機資料**（廠牌、型號、焦距）。第①步不靠相機資料也判得出是照片（見第 4 節）；第②步沒有焦距可用，改用其他方法估透視 | 已查證（WebKit 原始碼） |
+| iPhone 按「選擇檔案」→ 照片圖庫 | iOS 交出「相容格式」：HEIC 先轉成 JPEG，跟網頁怎麼寫無關（「保留原始格式」的選項預設是關的） | 已查證（WebKit 原始碼） |
+| iPhone 按「選擇檔案」→「檔案」App | 只有 JPEG、PNG、PDF 選得到，HEIC 檔是灰的、選不到 | 依原始碼推論，需實機確認 |
+| Mac 的 Safari 用「選擇檔案」挑 HEIC | Safari 把 HEIC 轉成選檔清單裡第一個它能存的格式；Mortise 把 JPEG 排第一，所以轉成 JPEG | 已查證（WebKit commit） |
+| 還是拿到 HEIC（例如拖進網頁、其他瀏覽器） | 瀏覽器看得懂 HEIC（Safari）：網頁先在本機轉成 JPEG 再上傳，並顯示「已轉成 JPEG」。看不懂（Chrome、Firefox）：顯示白話說明；電腦上教你用「預覽程式」輸出成 JPEG，手機上教你按「拍照」或改 iPhone 設定 | 實測（Chromium） |
+| 用指令直接把 HEIC 傳給伺服器 | 伺服器回 422，訊息說明這是 HEIC、要怎麼改；AVIF 也一樣 | 實測（自動測試） |
 
 **最保險的做法**：iPhone「設定」>「相機」>「格式」選「**最相容**」，之後拍的照片都是 JPEG。
-已經是 HEIC 的照片：在 Mac 上用「預覽程式」打開 →「檔案」>「輸出」選 JPEG。
+已經是 HEIC 的照片：在 Mac 上用「預覽程式」打開 →「檔案」>「輸出⋯」，格式選 JPEG。
 
-另外，依 WebKit 的錯誤回報，iOS 從相簿交出照片時可能把 EXIF（拍攝資料）拿掉（需查證）。Mortise 不靠 EXIF 判斷「這是照片」（見下面的量測），EXIF 的方向標記拿掉時照片本身就已經轉正。
+「已查證」的意思：讀過 WebKit（Safari 的核心）或 Chromium 的原始碼、commit 原文；**沒有在 iPhone 實機上試過**，實際行為仍要以實機為準（舊版 iOS 可能不同）。
 
-### 查到的資料（2026-12-04）
+### 查到的資料（2026-12-05 重新查證）
 
-這台機器連不到 bugs.webkit.org 與 lists.webkit.org（網路沒開放），developer.apple.com 回 429（太多請求），所以下面的內容**都只看過搜尋結果的摘要，沒有讀到原文**，全部標「需查證」。要查證請開放這兩個網站，或在 iPhone 實機上試一次。
+上一版這一節只看過搜尋摘要，而且**把 2024 年 4 月那個 WebKit 改動讀反了**（寫成「只有 accept 限定圖片類型時才轉 JPEG」；其實那是 3 月的改動，4 月已經撤回）。這次讀了原文：commit 訊息用 GitHub 的搜尋 API 讀，原始碼從 GitHub 下載；bugs.webkit.org 這台機器仍然連不到。
 
-- 需查證：iOS 的檔案選擇器會把 HEIC 轉成 `accept` 清單裡第一個圖片類型（例如 JPEG）。
-  <https://bugs.webkit.org/show_bug.cgi?id=212489>、<https://bugs.webkit.org/show_bug.cgi?id=267277>
-- 需查證：2024 年 WebKit 修改（起因是一個網頁編輯器收到被轉檔的圖）：只有在 `accept` 限定圖片類型、而且沒有列 HEIC 時，iOS 才轉成 JPEG。
-  <https://lists.webkit.org/pipermail/webkit-changes/2024-March/298760.html>、<https://lists.webkit.org/pipermail/webkit-changes/2024-April/301294.html>
-- 需查證：`accept` 裡寫了 `image/heic`，Safari 17 以後反而可能把 JPEG、PNG 轉成 HEIC。所以 Mortise 的選檔清單**不列** HEIC。
-  <https://developer.apple.com/forums/thread/743049>、<https://bugs.webkit.org/show_bug.cgi?id=303803>
-- 需查證：從 iOS 相簿上傳的照片，EXIF 可能被拿掉。
-  <https://lists.webkit.org/pipermail/webkit-unassigned/2022-December/1075175.html>（WebKit bug 207088）
+1. 已查證：iPhone「拍照」交出的是 JPEG、不帶相機資料。WebKit 原始碼 `WKFileUploadPanel.mm`：相機拍的照片沒有檔案網址，改用 `UIImageJPEGRepresentation`（品質 0.8）存成 `image.jpg`，旁邊的註解寫著「FIXME: Should EXIF data be maintained?」（相機資料要不要保留，還沒做）。同一個檔案裡，`accept` 只要有任何一種圖片類型（例如 `image/jpeg`），相機就會開「拍照片」模式。
+   <https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/ios/forms/WKFileUploadPanel.mm>
+2. 已查證：iPhone 從照片圖庫挑的照片，交出「相容格式」（HEIC → JPEG）。同一個檔案的 `_preferredAssetRepresentationMode`：除非開了「Photo Picker Prefers Original Image Format」這個內部設定，否則一律用相容格式；這個設定預設是關的。
+   <https://github.com/WebKit/WebKit/blob/main/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml>（`PhotoPickerPrefersOriginalImageFormat`，`defaultValue: false`）
+3. 已查證：這個行為的來歷。
+   - 2017 年（iOS 11）起，照片圖庫用「相容」格式匯出，HEIF 由系統轉成 JPEG：WebKit commit e78e55803c（bug 174723）。
+     <https://github.com/WebKit/WebKit/commit/e78e55803c5239c78f649f8da0502936b19c1ed5>
+   - 2024-03-05：改成「只有 `accept` 限定了圖片類型才轉，`accept` 沒寫或寫 `image/*` 就給原檔」：commit 0f76043f78（275726@main，bug 267277）。
+     <https://github.com/WebKit/WebKit/commit/0f76043f78527099a8af73cff7e76c489fd79568>
+   - 2024-04-30：因為 Adobe Express 收到 HEIC 傳不上去，**把上一條關掉、恢復舊行為**（一律轉成相容格式）：commit 687fbeefa8（278196@main，bug 273444）。原文：「Disable the setting which only transcodes HEIC photo uploads to JPEG if the "accept" attribute on file inputs excludes the HEIC MIME type. … Fix by restoring the old behavior.」
+     <https://github.com/WebKit/WebKit/commit/687fbeefa8983eea099702a84f940cbc3ed74b6a>
+   - 這兩個改動之間有沒有哪個 iOS 正式版帶著「只限定時才轉」的行為：需查證。就算有，Mortise 的「選擇檔案」本來就限定了圖片類型（JPEG 排第一），一樣會轉成 JPEG。
+4. 已查證：Mac 的 Safari 從「選擇檔案」挑到 HEIC 時，若 HEIC 不在 `accept` 裡，就轉成 `accept` 裡第一個系統能寫的格式：commit 1fd3fe3f40（2020，bug 213347）。`accept="image/*"` 時不會轉（HEIC 本來就算在 image/* 裡），要列出具體類型才轉；WebKit 只替 zillow.com、canva.com 兩個網站加了例外：commit ac5ea97ba2（2025-05，294726@main，bug 292041）、7c351be901（2025-06，bug 293886）。
+   <https://github.com/WebKit/WebKit/commit/1fd3fe3f407ad3cbc9fde83b03a9a0641e6d3e58>、<https://github.com/WebKit/WebKit/commit/ac5ea97ba27365aafaa79c15b47f935e076d2e51>
+5. 已查證：`accept` 裡寫了 `image/heic`，Safari 17 反而會把 JPEG、PNG 轉成 HEIC。Apple 開發者論壇的回報（2023-12 發問，回覆到 2024-11 都是其他開發者，沒有 Apple 員工回應）；WebKit 在 2026-01-08 修好（commit 4a46daaf00，305283@main，bug 303803：`accept="image/*, image/heic"` 時 PNG 不再轉成 HEIC）。還沒更新的 iPhone 仍有這個問題，所以 Mortise 的選檔清單**不列** HEIC。
+   <https://developer.apple.com/forums/thread/743049>、<https://github.com/WebKit/WebKit/commit/4a46daaf002f2033d4e7425f4690c8fc759a606a>
+6. 已查證：Android 的 Chrome，`capture` 加上 `accept` 全部是圖片類型時直接開相機（`SelectFileDialog.java` 的 `captureImage`：每個類型都以 `image` 開頭）。
+   <https://github.com/chromium/chromium/blob/main/ui/android/java/src/org/chromium/ui/base/SelectFileDialog.java>
+7. 需查證：照片圖庫交出的「相容」JPEG 有沒有保留相機資料。之前引用的 WebKit bug 207088 沒讀到原文。Mortise 不靠相機資料判斷「這是照片」（見第 4 節的量測），影響的只有第②步估透視時有沒有焦距可用。
 
 依這些資料做的決定（已實作）：
 
 - 「選擇檔案」：`accept="image/jpeg,application/pdf,image/png,.jpg,.jpeg,.png,.pdf"`（JPEG 第一、沒有 HEIC）。
-- 「拍照」：`accept="image/*" capture="environment"`（直接開後鏡頭）。
-- 網頁收到 HEIC：瀏覽器解得開就轉 JPEG（`web/src/lib/imagePrep.ts`），解不開就白話說明。
+- 「拍照」：`accept="image/jpeg,image/png" capture="environment"`（直接開後鏡頭）。上一版是 `image/*`；對 iPhone 的相機沒有差別（一律 JPEG），但手機沒有相機、改開選單時，`image/*` 可能交出原檔 HEIC，現在一樣會是 JPEG。依原始碼，iPhone 與 Android 的相機都還會直接打開；**需在實機確認一次**。
+- 網頁收到 HEIC：瀏覽器解得開就轉 JPEG（`web/src/lib/imagePrep.ts`），解不開就白話說明（電腦、手機各一種）。
 - 伺服器收到 HEIC／AVIF：回 422 白話說明（`mortise/stages/s1_input.py` 的 `known_unsupported`）。
 
 ## 4. 很大的照片（例如 4800 萬像素）
@@ -107,7 +123,11 @@ iPhone 預設把照片存成 HEIC。**Mortise 的伺服器不收 HEIC**：能讀
 - 不會重新上傳；同一份工作多產生一個格式；
 - 只重跑第⑥步（輸出新格式）和第⑦步（驗證全部格式），第①到⑤步的結果直接沿用；
 - 你拉過的紙張四角、所有修正都保留；
-- 結果卡片的下載區會列出這份工作所有做好的格式。
+- 結果卡片的下載區會列出這份工作所有做好的格式；
+- 結果卡片的「還原度」是**畫面上那個格式自己的分數**；有兩種以上格式時，下面另有一行「所有格式合起來 N%（以最差的那個格式為準）」。
+  例（合成照片實測）：只有 PDF 時 70%；加了 Word（81%）、PowerPoint（36%）之後，合起來是 38%，但 PDF 自己仍是 70%。以前結果卡只顯示合起來的分數，看 PDF 時會誤以為 PDF 變差了。
+- 工作還在處理時就加格式：狀態維持「處理中」、進度不會歸零，全部（含新格式）做完才算完成。
+- 處理失敗的工作不能加格式（會說明要重新轉換）。
 
 換了檔案、原始尺寸或輸出尺寸，就會當成新的工作重新上傳。
 
@@ -123,7 +143,8 @@ iPhone 預設把照片存成 HEIC。**Mortise 的伺服器不收 HEIC**：能讀
 ## 7. 測過什麼、還沒測什麼
 
 - 測過：Chromium 模擬 iPhone 13（390 × 664、像素比 3、觸控）與桌面 1440 × 900，對著真的後端跑完整流程（`web/e2e/mobile.mjs`）：拍照（相機輸入）→ 轉 PDF → 黃色提示 → 拉四角 → 套用 → 換 Word 再轉換（沒有重新上傳、四角保留）→ 兩種格式都下載得到；4800 萬像素照片在瀏覽器縮小並轉正。
-- **沒測**：真的 iPhone、真的 iOS Safari（這台機器只有 Chromium）。上面「需查證」的 iOS 行為要在實機上確認。
+- 測過：兩張、八張照片同時上傳（預設 2 條工作執行緒），都做完、伺服器沒有當掉（`tests/api/test_mobile_inputs.py` 也有一個「兩份照片同時跑」的自動測試）。
+- **沒測**：真的 iPhone、真的 iOS Safari（這台機器只有 Chromium）。第 3 節的 iOS 行為是讀原始碼查證的，「拍照」按鈕改成 `image/jpeg,image/png` 之後相機是否照樣直接打開，要在實機上確認一次。
 
 ## 8. 授權
 

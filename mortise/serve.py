@@ -285,9 +285,11 @@ def qr_rows(text: str) -> list[str]:
     return ["".join("1" if v else "0" for v in row) for row in qr_matrix(text)]
 
 
-def qr_terminal(text: str, quiet: int = 2, color: bool = True) -> str:
+def qr_terminal(text: str, quiet: int = 4, color: bool = True) -> str:
     """在終端機畫 QR code：一個字元畫上下兩個模組（▀ ▄ █）。
-    color：用 ANSI 色碼固定成白底黑字（深色主題的終端機也掃得到）；關掉時用終端機自己的顏色（淺色主題才掃得到）。"""
+    quiet：四周留白幾個模組。QR code 標準（ISO/IEC 18004）要 4 個，少了有些手機的相機會找不到 QR code。
+    color：用 ANSI 色碼固定成白底黑字（深色主題的終端機也掃得到）；關掉時用終端機自己的顏色（淺色主題才掃得到，
+    深色主題會變成黑白顛倒，很多手機掃不到，banner 會另外提醒）。"""
     m = qr_matrix(text)
     n = len(m)
     size = n + 2 * quiet
@@ -355,6 +357,10 @@ def banner(host: str, port: int, urls: list[str], color: bool = True) -> str:
         if urls:
             lines.append("  手機（連同一個 Wi-Fi）：" + "　".join(urls))
             lines += ["", "用手機相機掃這個 QR code 就會打開：", "", qr_terminal(urls[0], color=color), ""]
+            if not color:  # 沒有色碼（輸出不是終端機、或加了 --no-color）：深色背景上會黑白顛倒
+                lines.append("若手機掃不到：把終端機換成淺色背景（白底黑字），或在網頁右上角「帳號」選單 →「在手機上開啟」掃那裡的 QR code。")
+            lines.append("開著 VPN 時，上面的網址可能是 VPN 的、手機連不到：請改用列出的其他網址，或先關掉 VPN 再啟動。")
+            lines.append("")
         else:
             lines.append("  找不到這台電腦的區網位址（沒有連上 Wi-Fi 或有線網路？）。連上網路後重新啟動。")
         lines += [

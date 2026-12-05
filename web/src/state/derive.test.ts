@@ -1,7 +1,7 @@
 import type { PageSizePreset } from "../api/types";
 import { FALLBACK_PAGE_SIZES } from "../lib/catalog";
 import type { LocalDoc } from "../lib/localDoc";
-import { canAddFormat, detectedSizeMm, effectiveOrientation, pageGeometry, resolveOrigin, resolveTarget, sameSpec, settingsFromIntent, sourceOrientation, specFromIntent, specOf } from "./derive";
+import { canAddFormat, detectedSizeMm, effectiveOrientation, pageGeometry, resolveOrigin, resolveTarget, sameSpec, scoresFor, settingsFromIntent, sizeGuess, sizeNameFor, sourceOrientation, specFromIntent, specOf } from "./derive";
 import { initialSettings, initialState, type Settings, type State } from "./store";
 
 const presets: PageSizePreset[] = FALLBACK_PAGE_SIZES;
@@ -83,6 +83,52 @@ describe("geometry", () => {
   });
 });
 
+describe("photo size guess", () => {
+  const photo = (patch: object) => ({ page: 1, width_pt: 595.28, height_pt: 841.89, source_width_pt: 595.28, source_height_pt: 841.89, images: { original: "", result: "", overlay: "" }, elements: "", ...patch });
+  const cands = [
+    { name: "A4 直", width_pt: 595.28, height_pt: 841.89, confidence: 0.39, verdict: "snapped" },
+    { name: "A5 直", width_pt: 419.53, height_pt: 595.28, confidence: 0.2 },
+    { name: "A3 直", width_pt: 841.89, height_pt: 1190.55, confidence: 0.1 },
+  ];
+
+  it("is null for PDFs and screenshots (no size_basis)", () => {
+    expect(sizeGuess(photo({}))).toBeNull();
+  });
+
+  it("names the snapped size, asks to confirm below the auto-accept level and offers the other sizes", () => {
+    const g = sizeGuess(photo({ size_basis: "standard", size_name: "A4 直", size_inferred: true, size_confidence: 0.39, size_auto_accept: 0.6, size_candidates: cands }))!;
+    expect(g.name).toBe("A4 直");
+    expect(g.w).toBeCloseTo(210, 0);
+    expect(g.confirm).toBe(true);
+    expect(g.candidates.map((c) => c.name)).toEqual(["A5 直", "A3 直"]);
+    expect(g.candidates[0].w).toBeCloseTo(148, 0);
+  });
+
+  it("does not ask when sure, and offers nothing for a size the user gave", () => {
+    const sure = sizeGuess(photo({ size_basis: "standard", size_name: "A4 直", size_inferred: true, size_confidence: 0.9, size_candidates: cands }))!;
+    expect(sure.confirm).toBe(false);
+    const mine = sizeGuess(photo({ size_basis: "user", size_inferred: false, size_confidence: 1, size_candidates: cands }))!;
+    expect(mine.user).toBe(true);
+    expect(mine.confirm).toBe(false);
+    expect(mine.candidates).toEqual([]);
+  });
+
+  it("tells a size close to a standard one (not applied) from a snapped one", () => {
+    const near = sizeGuess(photo({ size_basis: "measured", size_name: "", size_inferred: true, size_confidence: 0.22, width_pt: 593.9, source_width_pt: 593.9,
+      size_candidates: [{ name: "A4 直", width_pt: 595.28, height_pt: 841.89, confidence: 0.22, verdict: "near" }] }))!;
+    expect(near.verdict).toBe("near");
+    expect(near.nearName).toBe("A4 直");
+    expect(near.candidates.map((c) => c.name)).toEqual(["A4 直"]); // one click applies it
+  });
+
+  it("translates size names for the English UI only", () => {
+    expect(sizeNameFor("A4 直", "en")).toBe("A4 portrait");
+    expect(sizeNameFor("B5 直（JIS）", "en")).toBe("B5 portrait (JIS)");
+    expect(sizeNameFor("16:9 簡報 橫", "en")).toBe("16:9 slide landscape");
+    expect(sizeNameFor("A4 直", "zh-Hant")).toBe("A4 直");
+  });
+});
+
 describe("adding a format to the same job", () => {
   const file = new File(["%PDF-1.7"], "a.pdf", { type: "application/pdf" });
   const base = (patch: Partial<State> = {}): State => ({
@@ -121,5 +167,23 @@ describe("adding a format to the same job", () => {
     expect(canAddFormat(base({ jobSpec: null, settings: fmt }), presets)).toBe(false);
     expect(canAddFormat(base({ phase: "converting", settings: fmt }), presets)).toBe(false);
     expect(canAddFormat(base({ phase: "failed", settings: fmt }), presets)).toBe(false);
+  });
+});
+
+describe("scores of a finished job", () => {
+  const out = (format: string, score: number | null | undefined) => ({ format, filename: "x", selfcheck_ok: true, notes: [], score });
+
+  it("shows the format on screen with its own score when the job has several formats", () => {
+    // Adding PowerPoint pulls the overall score down to the weakest format; the PDF on screen keeps its own score.
+    const report = { overall_score: 0.382, pages: [], outputs: [out("pdf", 0.702), out("docx_fixed", 0.808), out("pptx", 0.355)] };
+    expect(scoresFor(report, "pdf")).toEqual({ score: 0.702, overall: 0.382 });
+    expect(scoresFor(report, "pptx")).toEqual({ score: 0.355, overall: 0.382 });
+  });
+
+  it("has no separate overall score for a single format, and falls back to the overall score", () => {
+    expect(scoresFor({ overall_score: 0.7, pages: [], outputs: [out("pdf", 0.7)] }, "pdf")).toEqual({ score: 0.7, overall: null });
+    expect(scoresFor({ overall_score: 0.7, pages: [], outputs: [out("pdf", undefined)] }, "pdf")).toEqual({ score: 0.7, overall: null }); // older server
+    expect(scoresFor({ overall_score: 0.4, pages: [], outputs: [out("pdf", null), out("svg", 0.9)] }, "pdf")).toEqual({ score: 0.4, overall: 0.4 });
+    expect(scoresFor(null, "pdf")).toEqual({ score: null, overall: null });
   });
 });

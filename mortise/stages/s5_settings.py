@@ -637,6 +637,18 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
             if v_align == "top" and not any(r.font_size.source == Provenance.EXACT for ln in cell_lines for r in ln.runs):
                 m = _top_margin_from_baseline(sps[0], par_src[0][0][0], top * w, b * w, w)
                 margins[0] = margins[0] if m is None else m
+            elif v_align == "bottom" and not any(r.font_size.source == Provenance.EXACT for ln in cell_lines for r in ln.runs):
+                # 靠下對齊、量到的基線離格子下緣比字型下緣還近：輸出器排不到那麼低（邊距不能是負的），整行字會被抬高
+                # （無框表格的最後一列，列的下緣就是字框的下緣；實測截圖表格最後一列 Loma 14 pt 的字比原圖高 3.7 pt）。
+                # 改成靠上對齊、上邊距由第一行基線推回，字落在原圖的基線上。下邊距夠的格子照舊（不換算：傾斜翻拍的基線量不準，
+                # 全部換算時 8 張合成照片裡 2 張分數下降、最多 0.05，沒有一張上升）。
+                # 無框表格沒有格線會混進文字框，最後一列的列界又常常切在字的下伸筆畫上，文字框超出格子不代表基線量錯，不做這項檢查。
+                ruled = bool(t.ruled)
+                need = _bottom_margin_from_baseline(sps[-1], par_src[-1][0][-1], top * w, b * w, w, check_box=ruled)
+                if need is not None and need < -0.5:
+                    m = _top_margin_from_baseline(sps[0], par_src[0][0][0], top * w, b * w, w, check_box=ruled)
+                    if m is not None:
+                        v_align, margins[0], margins[2] = "top", m, 0.0
         else:
             v_align, margins = "top", [0.0, 0.0, 0.0, 0.0]
         for k, (sp, (p_lines, _, pitch)) in enumerate(zip(sps, par_src)):
@@ -694,17 +706,19 @@ def _font_extent(family: str) -> tuple[float, float] | None:
     return _ASC_CACHE[family]
 
 
-def _top_margin_from_baseline(sp: StyledParagraph, line: TextLine, top_pt: float, bottom_pt: float, w: float) -> float | None:
+def _top_margin_from_baseline(sp: StyledParagraph, line: TextLine, top_pt: float, bottom_pt: float, w: float, check_box: bool = True) -> float | None:
     """量測產線、靠上對齊的儲存格，上邊距改由量到的第一行基線推回：
     輸出器把第一行的基線放在「上邊距 + 字型上緣 × 字級」，上緣因字型而異：同樣 14 pt，Loma 的上緣比 Liberation Sans 高 3.4 pt（1.149 對 0.905 個字身）。
     照文字框邊緣量的邊距，字型一換，整行字就上下移（實測：截圖表格的格子改用正確的 Liberation Sans 後，字比原圖高約 4 pt）。
     改成「基線位置 − 這個字型的上緣」，換什麼字型基線都落在原圖的位置。量不到字型回傳 None（沿用原本的邊距）。
     這一行的文字框超出格子上下緣（超過 0.5 pt 的取整誤差）時也回傳 None：框裡含了格線或別列的筆畫，量到的基線不可靠
     （實測：傾斜 2° 的翻拍文件，「營收（萬元）」的框往下多含了格線，框高 27 pt、量到的基線落在列的下緣，字被往下推 4.8 pt）。
-    靠下對齊不換算：同樣做法用在靠下對齊（基線 + 字型下緣）時，8 張合成照片裡 2 張分數下降、1 張上升，合計是退步。"""
+    靠下對齊一般不換算：同樣做法用在靠下對齊（基線 + 字型下緣）時，8 張合成照片裡 2 張分數下降、1 張上升，合計是退步；
+    只有要「負的下邊距」才放得到基線的格子改成靠上對齊、用這裡推回的上邊距（見 _table）。
+    check_box=False：不檢查文字框是否超出格子（無框表格沒有格線會混進文字框）。"""
     if not sp.runs:
         return None
-    if line.quad.bbox[1] * w < top_pt - 0.5 or line.quad.bbox[3] * w > bottom_pt + 0.5:
+    if check_box and (line.quad.bbox[1] * w < top_pt - 0.5 or line.quad.bbox[3] * w > bottom_pt + 0.5):
         return None
     size = max(rn.size_pt.value for rn in sp.runs)
     ext = _font_extent(sp.runs[0].font.family.value) or _font_extent(sp.runs[0].font.verification_family)
@@ -712,6 +726,23 @@ def _top_margin_from_baseline(sp: StyledParagraph, line: TextLine, top_pt: float
         return None
     base = (line.baseline[0].y + line.baseline[1].y) / 2 * w
     return max(0.0, base - ext[0] * size - top_pt)
+
+
+def _bottom_margin_from_baseline(sp: StyledParagraph, line: TextLine, top_pt: float, bottom_pt: float, w: float, check_box: bool = True) -> float | None:
+    """_top_margin_from_baseline 的靠下對齊版：要讓最後一行落在量到的基線上，下邊距該是多少（格子下緣 − 基線 − 字型下緣 × 字級；可能是負的）。
+    輸出器把最後一行的基線放在「格子下緣 − 下邊距 − 字型下緣 × 字級」；照文字框下緣量的邊距，沒有下伸筆畫的字（Homework、16:00）
+    框底就是基線，字會被抬高一個字型下緣（實測：截圖表格最後一列，Loma 的下緣 0.44 em，14 pt 的字比原圖高 3.7 pt）。
+    文字框超出格子、量不到字型時回傳 None。"""
+    if not sp.runs:
+        return None
+    if check_box and (line.quad.bbox[1] * w < top_pt - 0.5 or line.quad.bbox[3] * w > bottom_pt + 0.5):
+        return None
+    size = max(rn.size_pt.value for rn in sp.runs)
+    ext = _font_extent(sp.runs[-1].font.family.value) or _font_extent(sp.runs[-1].font.verification_family)
+    if ext is None or size <= 0:
+        return None
+    base = (line.baseline[0].y + line.baseline[1].y) / 2 * w
+    return bottom_pt - base - ext[1] * size
 
 
 def _line_widths(sp: StyledParagraph, p_lines: list[TextLine], joiners: list[str]) -> list[float] | None:

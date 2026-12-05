@@ -4,12 +4,13 @@ import * as api from "../api/client";
 import { ApiError } from "../api/client";
 import type { CorrectionIn, FormatInfo, PageSizePreset } from "../api/types";
 import { fromException, fromServerFailure } from "../lib/errors";
+import { isTouchDevice } from "../lib/device";
 import { checkFile, sniff } from "../lib/files";
 import { looksHeic, preparePicture, PrepError, prepKind, type PrepInfo } from "../lib/imagePrep";
 import { openLocal, OpenError } from "../lib/localDoc";
 import { deleteSoon, resumePendingDeletes } from "../lib/pendingDelete";
 import type { RecentJob } from "../lib/storage";
-import { blocks, canAddFormat, resolveOrigin, resolveTarget, settingsFromIntent, sourceOrientation, specFromIntent, specOf } from "./derive";
+import { blocks, canAddFormat, resolveOrigin, resolveTarget, scoresFor, settingsFromIntent, sourceOrientation, specFromIntent, specOf } from "./derive";
 import { isWorking, type Action, type FrameMessage, type State } from "./store";
 
 export interface ControllerDeps {
@@ -62,6 +63,8 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
   // Set synchronously when a conversion starts, so two clicks in the same task cannot create two jobs
   // (stateRef only changes after React re-renders).
   const busyRef = useRef<AbortController | null>(null);
+  // follow() is defined after finishJob() (it calls finishJob); finishJob reaches it through this ref.
+  const followRef = useRef<(jobId: string) => void>(() => {});
 
   // Free the previous preview when the document changes, and the last one on unmount.
   const docRef = useRef(state.doc);
@@ -105,7 +108,6 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
         // A short network failure right after the run must not turn a finished job into a failed one.
         const [pages, report] = await Promise.all([api.withRetry(() => api.getPages(jobId), stop), api.withRetry(() => api.getReport(jobId), stop).catch(() => null)]);
         if (stop()) return;
-        const score = report?.overall_score ?? null;
         const outputs = report?.outputs ? report.outputs.map((o) => o.format) : undefined;
         // A format was being added: show it when it was made; otherwise say why (the job itself is fine).
         const adding = stateRef.current.progress.adding;
@@ -114,13 +116,22 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
           if (outputs?.includes(adding)) format = adding;
           else {
             const st = await api.getJob(jobId).catch(() => null);
+            if (stop()) return;
+            // The server still lists the format without a reason and is still working on the job (another run of the same
+            // job ended first): keep following instead of saying it failed.
+            if (st && (st.status === "queued" || st.status === "running") && st.outputs?.includes(adding) && !st.output_errors?.[adding]) {
+              followRef.current(jobId);
+              return;
+            }
             depsRef.current.onAddFailed?.(adding, st?.output_errors?.[adding] ?? "");
           }
         }
         if (stop()) return;
         const fmt = format ?? stateRef.current.jobFormat;
+        // The format on screen with its own score; the overall score (weakest format) only when there are several formats.
+        const { score, overall } = scoresFor(report, fmt);
         const noGraphics = !!report?.outputs?.some((o) => o.format === fmt && o.vector_count === 0);
-        dispatch({ type: "JOB_DONE", pages, score, notes: report?.notes ?? [], noGraphics, outputs, format });
+        dispatch({ type: "JOB_DONE", pages, score, overall, notes: report?.notes ?? [], noGraphics, outputs, format });
         recent(jobId, { score, status: "done", ...(format ? { format } : {}) });
       } catch (e) {
         if (stop()) return;
@@ -159,6 +170,7 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
     },
     [dispatch, finishJob], // eslint-disable-line react-hooks/exhaustive-deps
   );
+  followRef.current = follow;
 
   const openFile = useCallback(
     async (file: File) => {
@@ -185,7 +197,7 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
           const r = await preparePicture(file);
           if (seq !== openSeq.current) return;
           f = r.file;
-          if (r.info.changed) d.onPrepared?.(r.info);
+          if (r.info.changed || r.info.shrinkFailed) d.onPrepared?.(r.info);
         } else if (looksHeic(file)) {
           dispatch({ type: "OPEN_FAIL", error: { key: "err.type", vars: { name: file.name } } });
           return;
@@ -210,7 +222,9 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
         dispatch({ type: "OPEN_OK", file: f, doc });
       } catch (e) {
         if (seq !== openSeq.current) return;
-        dispatch({ type: "OPEN_FAIL", error: e instanceof PrepError ? { key: "err.heic", vars: { name: file.name } } : openFailure(e, file.name) });
+        // HEIC advice depends on the device: the "Take a photo" button only exists on touch screens.
+        const heic: FrameMessage = { key: isTouchDevice() ? "err.heic" : "err.heicDesktop", vars: { name: file.name } };
+        dispatch({ type: "OPEN_FAIL", error: e instanceof PrepError ? heic : openFailure(e, file.name) });
       }
     },
     [dispatch], // eslint-disable-line react-hooks/exhaustive-deps

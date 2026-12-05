@@ -244,6 +244,14 @@ async function story(page, { tag, input, pick }) {
   for (const m of ev.matchAll(/"stage":\s*(\d)[^}]*"status":\s*"(start|done)"/g)) stages.add(Number(m[1]));
   console.log(`    Word added in ${addSeconds.toFixed(1)} s, steps run: ${[...stages].sort().join(",") || "(none streamed)"}`);
   assert([...stages].every((s) => s >= 6), "only export and verify ran: " + [...stages].join(","));
+  // The card shows Word's own score; the overall score (weakest format) is shown apart and does not replace it.
+  const rep = await api(`/api/jobs/${jobId}/report`);
+  const own = Object.fromEntries(rep.outputs.map((o) => [o.format, o.score]));
+  const shownScore = (await page.getByTestId("score").textContent()).trim();
+  const overallText = (await page.getByTestId("score-overall").textContent()).trim();
+  console.log(`    scores: pdf ${own.pdf}, Word ${own.docx_fixed}, overall ${rep.overall_score}; card "${shownScore}" / "${overallText}"`);
+  assert(shownScore === `${Math.round(own.docx_fixed * 100)}%`, "the card shows Word's own score: " + shownScore);
+  assert(overallText.includes(`${Math.round(rep.overall_score * 100)}%`), "the overall score is shown apart: " + overallText);
 
   // 5. Both formats download.
   await page.getByTestId("download-docx_fixed").scrollIntoViewIfNeeded();
@@ -263,7 +271,7 @@ test("iphone: camera → PDF → yellow bar → corners → Word added to the sa
   const take = page.getByTestId("take-photo");
   assert(await take.isVisible(), "the Take a photo button shows on a touch screen");
   const cam = page.getByTestId("camera-input");
-  assert((await cam.getAttribute("capture")) === "environment" && (await cam.getAttribute("accept")) === "image/*", "camera input attributes");
+  assert((await cam.getAttribute("capture")) === "environment" && (await cam.getAttribute("accept")) === "image/jpeg,image/png", "camera input attributes");
   const accept = await page.getByTestId("file-input").getAttribute("accept");
   assert(accept.startsWith("image/jpeg") && !/heic|heif/i.test(accept), "file picker accept: " + accept);
   await shot(page, "iphone-01-empty");
@@ -318,13 +326,27 @@ test("iphone: HEIC this browser cannot read gets a plain explanation; a JPEG sti
   await alert.waitFor({ timeout: 15000 });
   const text = await alert.textContent();
   console.log(`    message: ${text}`);
-  assert(/HEIC/.test(text) && /最相容/.test(text), "explains HEIC and the iPhone setting: " + text);
+  assert(/HEIC/.test(text) && /最相容/.test(text) && /拍照/.test(text), "explains HEIC, the iPhone setting and the camera button: " + text);
   await shot(page, "iphone-10-heic-message");
   // iOS may hand over a JPEG that still has the HEIC name: it is opened (and uploaded) as .jpg.
   await page.setInputFiles('[data-testid="file-input"]', { name: "IMG_0002.HEIC", mimeType: "image/heic", buffer: readFileSync(PHOTO) });
   await page.waitForSelector(".viewer .layer-img", { timeout: 30000 });
   const name = await page.locator(".file-button").textContent();
   assert(/IMG_0002\.jpg/.test(name), "shown as a JPEG: " + name);
+  assert(page.errors.length === 0, "no page errors: " + page.errors.join("; "));
+  await page.context().close();
+});
+
+test("desktop: HEIC this browser cannot read gets the Mac advice (there is no camera button on a desktop)", async () => {
+  const page = await newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const ftyp = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypheic"), Buffer.alloc(4), Buffer.from("mif1heic"), Buffer.alloc(200)]);
+  await page.setInputFiles('[data-testid="file-input"]', { name: "IMG_0003.HEIC", mimeType: "image/heic", buffer: ftyp });
+  const alert = page.locator(".empty__error");
+  await alert.waitFor({ timeout: 15000 });
+  const text = await alert.textContent();
+  console.log(`    message: ${text}`);
+  assert(/HEIC/.test(text) && /預覽程式/.test(text) && !/拍照/.test(text), "Mac advice, no camera button: " + text);
+  await shot(page, "desktop-10-heic-message");
   assert(page.errors.length === 0, "no page errors: " + page.errors.join("; "));
   await page.context().close();
 });

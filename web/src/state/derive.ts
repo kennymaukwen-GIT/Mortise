@@ -1,5 +1,5 @@
 // Pure helpers that turn settings + documents into what the API needs or the UI shows.
-import type { IntentJson, PageInfo, PageSizePreset } from "../api/types";
+import type { FidelityReportJson, IntentJson, PageInfo, PageSizePreset } from "../api/types";
 import type { LocalDoc } from "../lib/localDoc";
 import { checkPair, fmtMm, orient, orientationOf, ptToMm, toMm, type Orientation, type PairCheck } from "../lib/units";
 import type { Settings, State } from "./store";
@@ -65,6 +65,82 @@ export function detectedSizeMm(page: PageInfo | undefined): { w: number; h: numb
   if (page.placement) return null; // width_pt is the output page here, not the detected size
   if (page.width_pt && page.height_pt) return { w: ptToMm(page.width_pt), h: ptToMm(page.height_pt) };
   return null;
+}
+
+export interface SizeGuess {
+  /** Size of the page in mm (the snapped standard size, the measured size, or the user's). */
+  w: number;
+  h: number;
+  /** Standard size name from the server ("A4 直"); empty when the size is not a standard one or was typed by the user. */
+  name: string;
+  confidence: number | null;
+  /** The size is a guess: say so, and offer to change it. */
+  inferred: boolean;
+  /** The user gave this size (on upload or with a size correction). */
+  user: boolean;
+  /** Confidence below the server's auto-accept level: ask the user to check. */
+  confirm: boolean;
+  /** How the server decided: snapped, ambiguous, near (closest standard size, not applied), nonstandard, assumed, user. */
+  verdict: string;
+  /** "near": the standard size the page is close to (not applied). */
+  nearName: string;
+  /** Other sizes the user can pick with one click (mm), the current one excluded. */
+  candidates: { name: string; w: number; h: number; confidence: number }[];
+}
+
+/**
+ * Photos only: the size the server inferred for the paper, how sure it is, and other likely sizes.
+ * Null for PDFs and screenshots (their size comes from the file) and before ② has run.
+ */
+export function sizeGuess(page: PageInfo | undefined): SizeGuess | null {
+  if (!page?.size_basis) return null;
+  const mm = detectedSizeMm(page);
+  if (!mm) return null;
+  const conf = page.size_confidence ?? null;
+  const inferred = !!page.size_inferred;
+  const accept = page.size_auto_accept ?? 0.6;
+  const name = page.size_name ?? "";
+  const verdict = page.size_candidates?.[0]?.verdict ?? (page.size_basis === "assumed" ? "assumed" : "");
+  const nearName = !name && verdict === "near" ? (page.size_candidates?.[0]?.name ?? "") : "";
+  const seen = new Set<string>([name]);
+  const candidates: SizeGuess["candidates"] = [];
+  for (const c of page.size_candidates ?? []) {
+    if (!c.name || !(c.width_pt > 0) || !(c.height_pt > 0) || seen.has(c.name)) continue;
+    seen.add(c.name);
+    candidates.push({ name: c.name, w: round1(ptToMm(c.width_pt)), h: round1(ptToMm(c.height_pt)), confidence: c.confidence });
+  }
+  return {
+    w: mm.w,
+    h: mm.h,
+    name,
+    confidence: conf,
+    inferred,
+    user: page.size_basis === "user",
+    verdict,
+    nearName,
+    confirm: inferred && conf != null && conf < accept,
+    candidates: inferred ? candidates : [],
+  };
+}
+
+function round1(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+
+/** Server size names are Chinese ("A4 直", "B5 直（JIS）"); English UI gets the common words translated. */
+export function sizeNameFor(name: string, lang: string): string {
+  if (lang === "zh-Hant" || !name) return name;
+  return name
+    .replace(/\s*直/, " portrait")
+    .replace(/\s*橫/, " landscape")
+    .replace(/（JIS）/, " (JIS)")
+    .replace(/簡報/, "slide")
+    .replace(/信用卡大小/, "card size")
+    .replace(/名片/, "business card")
+    .replace(/吋相片/, " in photo")
+    .replace(/(\d+) 開/, "$1K")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /** Aspect ratios (w/h) of the original and result layers for a finished page. */
@@ -143,4 +219,17 @@ export function sameSpec(a: JobSpec | null, b: JobSpec | null): boolean {
 export function canAddFormat(s: State, presets: PageSizePreset[]): boolean {
   if (!s.jobId || !s.jobSpec || (s.phase !== "done" && s.phase !== "loaded")) return false;
   return sameSpec(specOf(s.settings, presets, sourceOrientation(s.doc, s.pages)), s.jobSpec);
+}
+
+/**
+ * Scores to show for a finished job. The report's overall_score follows the weakest format, so after adding a harder
+ * format (e.g. PowerPoint) it can drop a lot although the PDF on screen did not change. Show the format on screen with
+ * its own score (outputs[].score), and the overall score separately when the job has more than one format.
+ */
+export function scoresFor(report: FidelityReportJson | null | undefined, format: string | null): { score: number | null; overall: number | null } {
+  if (!report) return { score: null, overall: null };
+  const overall = report.overall_score ?? null;
+  const outs = report.outputs ?? [];
+  const own = outs.find((o) => o.format === format)?.score;
+  return { score: own ?? overall, overall: outs.length > 1 ? overall : null };
 }

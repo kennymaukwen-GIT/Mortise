@@ -62,7 +62,10 @@ export interface State {
   jobError: JobError | null;
   progress: Progress;
   pages: PageInfo[] | null;
+  /** Fidelity of the format on screen (its own score from the report; the overall score when the report has none). */
   score: number | null;
+  /** The job has more than one format: the report's overall score, which follows the weakest format. Otherwise null. */
+  overallScore: number | null;
   /** The fidelity report's notes (server text, Traditional Chinese): why a check did not run, what was simplified, … */
   reportNotes: string[];
   /** The download has no graphics at all (svg_assets found no vector graphics on these pages). */
@@ -103,6 +106,7 @@ export const initialState: State = {
   progress: noProgress,
   pages: null,
   score: null,
+  overallScore: null,
   reportNotes: [],
   noGraphics: false,
   pageIndex: 0,
@@ -128,7 +132,17 @@ export type Action =
   | { type: "UPLOAD_PROGRESS"; fraction: number }
   | { type: "JOB_CREATED"; status: JobStatus }
   | { type: "JOB_EVENT"; event: JobEvent }
-  | { type: "JOB_DONE"; pages: PageInfo[]; score: number | null; notes?: string[]; noGraphics?: boolean; outputs?: string[]; format?: string | null }
+  | {
+      type: "JOB_DONE";
+      pages: PageInfo[];
+      score: number | null;
+      /** Overall score when the job has more than one format (follows the weakest one); null otherwise. */
+      overall?: number | null;
+      notes?: string[];
+      noGraphics?: boolean;
+      outputs?: string[];
+      format?: string | null;
+    }
   | { type: "JOB_FAILED"; error: JobError }
   | { type: "CANCELLED" }
   | { type: "RERUN_START" }
@@ -202,6 +216,7 @@ export function reducer(s: State, a: Action): State {
         jobOutputs: [],
         pages: null,
         score: null,
+        overallScore: null,
         editMode: false,
         frameError: null,
         progress: { ...noProgress, upload: 0 },
@@ -256,6 +271,7 @@ export function reducer(s: State, a: Action): State {
         phase: "done",
         pages: a.pages,
         score: a.score,
+        overallScore: a.overall ?? null,
         reportNotes: a.notes ?? [],
         noGraphics: !!a.noGraphics,
         jobOutputs: a.outputs ?? s.jobOutputs,
@@ -270,7 +286,7 @@ export function reducer(s: State, a: Action): State {
     case "JOB_FAILED":
       return { ...s, phase: "failed", jobError: a.error, editMode: false, progress: { ...s.progress, upload: null, finishing: false, background: false, adding: null } };
     case "CANCELLED":
-      return { ...s, phase: s.doc ? "loaded" : "empty", jobId: null, jobError: null, progress: noProgress, pages: null, score: null, editMode: false, view: "original" };
+      return { ...s, phase: s.doc ? "loaded" : "empty", jobId: null, jobError: null, progress: noProgress, pages: null, score: null, overallScore: null, editMode: false, view: "original" };
     case "RERUN_START":
       return { ...s, phase: "converting", progress: { ...noProgress, rerun: true, pages: s.pages?.length ?? null } };
     case "RERUN_HIDE":
@@ -289,6 +305,7 @@ export function reducer(s: State, a: Action): State {
         jobError: null,
         pages: null,
         score: null,
+        overallScore: null,
         editMode: false,
         view: "original",
         progress: noProgress,

@@ -34,6 +34,11 @@ def _digest(*parts: Any) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()[:20]
 
 
+def _corr_key(c: Any) -> str:
+    """修正單（job.json 裡的 dict）的比對鍵：內容完全相同就是同一張。"""
+    return json.dumps(c, sort_keys=True, ensure_ascii=False)
+
+
 class Pipeline:
     def __init__(self, job_dir: Path, cfg: Optional[Config] = None, on_event: Optional[Event] = None):
         self.dir = Path(job_dir)
@@ -45,9 +50,23 @@ class Pipeline:
         self.state: dict[str, Any] = {"status": "new", "corrections": [], "verify_corrections": [], "rounds": []}
         if self._state_path.exists():
             self.state.update(json.loads(self._state_path.read_text(encoding="utf-8")))
+        self._seen_corrections = {_corr_key(c) for c in self.state["corrections"]}
 
     # ---------- 工作狀態 ----------
     def _save_state(self) -> None:
+        """寫回 job.json。修正單只增不減，而且可能由另一個 Pipeline 實例在這份工作正在跑時寫進來（網頁送修正單時，
+        API 用新的實例登記，正在跑的這一個還拿著舊的 state）：寫回前先把檔案裡「這個實例沒見過」的修正單併進來，
+        使用者的修正不會被舊的 state 蓋掉。這個實例自己拿掉的（例如評測清空修正單）不會被加回來。"""
+        if self._state_path.exists():
+            try:
+                disk = json.loads(self._state_path.read_text(encoding="utf-8")).get("corrections") or []
+            except (OSError, ValueError):
+                disk = []
+            mine = {_corr_key(c) for c in self.state["corrections"]}
+            extra = [c for c in disk if _corr_key(c) not in mine and _corr_key(c) not in self._seen_corrections]
+            if extra:
+                self.state["corrections"] = list(self.state["corrections"]) + extra
+        self._seen_corrections |= {_corr_key(c) for c in self.state["corrections"]}
         atomic_write_text(self._state_path, json.dumps(self.state, ensure_ascii=False, indent=1))
 
     def start(self, source: Path, filename: str, intent: Optional[Intent] = None) -> None:
@@ -153,7 +172,7 @@ class Pipeline:
             tag = f"page-{i + 1:03d}"
             # ② 頁面
             c2 = self._for_stage(2, i)
-            k2 = _digest(s2_page.VERSION, cfg.key("page"), h1, i, [c.model_dump(mode="json") for c in c2])
+            k2 = _digest(s2_page.VERSION, cfg.key("page", "page_sizes"), h1, i, [c.model_dump(mode="json") for c in c2])  # 尺寸表在 [page_sizes]，改了也要重算
             spec, h2 = self._cached(2, f"s2/{tag}", PageSpec, k2, lambda: s2_page.run(doc, i, cfg, c2, store), i)
             # ③ 辨識（只依賴頁面幾何，不依賴比例尺）
             c3 = self._for_stage(3, i)

@@ -135,6 +135,21 @@ def test_target_size_is_recorded_and_applied(client, sized_job, plain_job):
     assert client.get(f"/api/jobs/{plain_job}").json()["intent"]["target_size"] is None
 
 
+def test_new_fields_for_phones_and_formats(client, sized_job, plain_job):
+    """手機與多格式這一輪加的欄位：工作狀態的 outputs（全部格式）與 output_errors；各頁的照片尺寸推斷（PDF 不是推斷的）；
+    報告每個格式自己的分數（⑦的 format_scores）。"""
+    st = client.get(f"/api/jobs/{sized_job}").json()
+    assert st["outputs"] == ["pdf", "svg", "pptx", "docx_fixed"] and st["output_errors"] == {}
+    page = client.get(f"/api/jobs/{plain_job}/pages").json()[0]
+    assert page["size_inferred"] is False and page["size_basis"] == "" and page["size_name"] == ""
+    assert page["size_candidates"] == [] and page["size_auto_accept"] == pytest.approx(0.6)
+    rep = client.get(f"/api/jobs/{sized_job}/report").json()
+    assert set(rep["format_scores"]) == {"pdf", "svg", "pptx", "docx_fixed"}
+    scores = {o["format"]: o["score"] for o in rep["outputs"]}
+    assert all(scores[f] == pytest.approx(v, abs=1e-6) for f, v in rep["format_scores"].items())
+    assert rep["overall_score"] <= min(rep["format_scores"].values()) + 0.1 * (max(rep["format_scores"].values()) - min(rep["format_scores"].values())) + 1e-6
+
+
 # ---------------------------------------------------------------- 預覽圖
 
 

@@ -2,8 +2,9 @@
 //
 // HEIC (iPhone's default photo format) is not accepted by the server. When the browser can decode it
 // (Safari draws HEIC in <img>), it is turned into a JPEG here; otherwise the user gets a plain explanation.
-// iOS usually converts HEIC to JPEG by itself when the file input's `accept` lists JPEG first and not HEIC
-// (see docs/mobile.md: reported in WebKit bug reports, not verified on a device here).
+// On an iPhone the browser itself usually hands over JPEG (camera: always; photo library: the "compatible" form),
+// and Safari on a Mac converts HEIC to the first type in `accept` (JPEG). Sources in docs/mobile.md §3 (WebKit
+// source and commits; not tried on a real iPhone here). This is the fallback when a HEIC still arrives.
 //
 // Photos whose long side is above MAX_UPLOAD_SIDE are shrunk to it and saved as JPEG (quality JPEG_QUALITY),
 // drawn upright (the browser applies the EXIF orientation when it draws the picture), with the camera facts the
@@ -138,6 +139,8 @@ export interface PrepInfo {
   bytesAfter: number;
   /** Camera facts copied into the new file (false when the original had none, or for HEIC). */
   exifKept: boolean;
+  /** The photo was too big to shrink in this browser (drawing it failed): the original file is sent instead. */
+  shrinkFailed?: boolean;
 }
 
 export interface Prepared {
@@ -178,12 +181,33 @@ export async function preparePicture(file: File, deps: PrepDeps = browserDeps, m
     }
     const size = shrunkSize(pic.width, pic.height, maxSide);
     if (!size && kind === "jpeg") return { ...same, info: { ...same.info, from, to: from } };
-    const { width, height } = size ?? { width: pic.width, height: pic.height };
+    let { width, height } = size ?? { width: pic.width, height: pic.height };
     let exif: CameraExif | null = null;
     if (kind === "jpeg") exif = readCameraExif(await file.slice(0, 256 * 1024).arrayBuffer());
-    let bytes = new Uint8Array(await (await pic.toJpeg(width, height, JPEG_QUALITY)).arrayBuffer());
-    const keep = hasCameraFacts(exif);
-    if (keep) bytes = insertSegment(bytes, buildExifSegment(exif!));
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = new Uint8Array(await (await pic.toJpeg(width, height, JPEG_QUALITY)).arrayBuffer());
+    } catch (e) {
+      // Drawing the picture failed (e.g. iOS runs out of canvas memory: canvas.toBlob gives null).
+      // A JPEG is sent as it is (the server takes up to its size limit); a HEIC must become a JPEG, so try once at half size.
+      if (kind === "jpeg") return { ...same, info: { ...same.info, from, to: from, shrinkFailed: true } };
+      const half = shrunkSize(width, height, Math.max(1, Math.round(Math.max(width, height) / 2)));
+      if (!half) throw new PrepError("heic", e instanceof Error ? e.message : String(e));
+      ({ width, height } = half);
+      try {
+        bytes = new Uint8Array(await (await pic.toJpeg(width, height, JPEG_QUALITY)).arrayBuffer());
+      } catch (e2) {
+        throw new PrepError("heic", e2 instanceof Error ? e2.message : String(e2));
+      }
+    }
+    let keep = hasCameraFacts(exif);
+    if (keep) {
+      try {
+        bytes = insertSegment(bytes, buildExifSegment(exif!));
+      } catch {
+        keep = false; // the server tells a photo from a screenshot by the picture itself as well (docs/mobile.md)
+      }
+    }
     const out = new File([bytes], renamed(file.name, ".jpg"), { type: "image/jpeg", lastModified: file.lastModified });
     return {
       file: out,

@@ -623,7 +623,11 @@ def _cross_export_table():
     w = text_width_pt("Central", "Liberation Sans", 11.0)
     cells.append(StyledCell(row=0, col=3, paragraphs=[par("d", run("Central", "Liberation Sans", 11.0), Align.CENTER)], v_align="middle", margins_pt=[0, (70 - w) / 2, 0, (70 - w) / 2]))
     cells.append(StyledCell(row=1, col=0, paragraphs=[par("e", run("Hot chocolate", "Loma", 14.0), Align.LEFT)], v_align="top", margins_pt=[3.0, 1.0, 0.0, 1.0]))
-    tb = StyledTable(id="t1", box=Box(x=40.0, y=60.0, w=sum(cols), h=56.0), z=1, col_widths_pt=cols, row_heights_pt=[28.0, 28.0], cells=cells)
+    # 最後一列靠下對齊：同一列的下邊距各不相同（2、5、3 pt），字型也不同
+    cells.append(StyledCell(row=2, col=0, paragraphs=[par("f", run("Homework", "Loma", 14.0), Align.LEFT)], v_align="bottom", margins_pt=[0.0, 1.0, 2.0, 1.0]))
+    cells.append(StyledCell(row=2, col=1, paragraphs=[par("g", run("Go", "Loma", 11.0), Align.LEFT)], v_align="bottom", margins_pt=[0.0, 1.0, 5.0, 1.0]))
+    cells.append(StyledCell(row=2, col=2, paragraphs=[par("h", run("Films", "Liberation Sans", 12.0), Align.LEFT)], v_align="bottom", margins_pt=[0.0, 1.0, 3.0, 1.0]))
+    tb = StyledTable(id="t1", box=Box(x=40.0, y=60.0, w=sum(cols), h=86.0), z=1, col_widths_pt=cols, row_heights_pt=[28.0, 28.0, 30.0], cells=cells)
     pg = StyledPage(page_index=0, width_pt=420.0, height_pt=200.0, tables=[tb])
     return StyledDoc(target_mode=exact(TargetMode.CROSS_SOURCE, "t"), source_app=exact("unknown", "t"), pages=[pg])
 
@@ -655,6 +659,8 @@ def _baselines(pdf: Path, xs: list[float]) -> dict[str, list[float]]:
 def test_word_and_pdf_table_cells_share_baselines_and_do_not_wrap(tmp_path):
     """同一張表輸出成可編輯 PDF 與 Word（經 LibreOffice 轉 PDF）：
     - Loma 的格子兩邊第一行基線差 ≤ 1 pt（修之前 Word 用自己的字型算上緣，高了 3.4 pt）；
+    - 靠下對齊、同一列下邊距不同的格子，兩邊最後一行基線差也 ≤ 1 pt（修之前 LibreOffice 整列套用最大的下邊距、又用 Word 字型的下緣，
+      差 2 到 3.3 pt；截圖表格最後一列實測 Word 低 3.3 pt）；
     - 剛好放得下的短字（Q2、2030、Central）在 Word 裡不折行（修之前最後一個字掉到下一行）。"""
     from mortise.config import Config
     from mortise.exporters import docx_fixed, pdf_editable
@@ -676,8 +682,55 @@ def test_word_and_pdf_table_cells_share_baselines_and_do_not_wrap(tmp_path):
     t = doc.pages[0].tables[0]
     xs = [t.box.x + sum(t.col_widths_pt[:k]) for k in range(len(t.col_widths_pt) + 1)]
     a, b = _baselines(pdf, xs), _baselines(word, xs)
-    for text in ("Filtercoffee", "Hotchocolate"):
+    for text in ("Filtercoffee", "Hotchocolate", "Homework", "Go", "Films"):
         assert text in a and text in b, (text, sorted(a), sorted(b))
         assert abs(a[text][0] - b[text][0]) <= 1.0, (text, a[text], b[text])
     for text in ("Q2", "2030", "Central"):
         assert text in b, (text, sorted(b))  # 整個字串在同一條基線上：沒有折行
+
+
+def _word_baselines(pdf: Path, word: str) -> list[float]:
+    """PDF 第一頁裡每一個 word 的基線 y（pt，原點左上）：依字的順序找連續相同的字。"""
+    from mortise.tools.pdfium import PageReader, open_document
+
+    doc = open_document(str(pdf))
+    try:
+        h = doc[0].get_size()[1]
+        cs = [c for c in PageReader(doc, 0).chars() if c.text.strip()]
+        out = []
+        for k in range(len(cs) - len(word) + 1):
+            if "".join(c.text for c in cs[k:k + len(word)]) == word:
+                out.append(h - cs[k].origin[1])
+        return out
+    finally:
+        doc.close()
+
+
+def test_borderless_screenshot_last_row_on_its_baseline_in_pdf_and_word(tmp_path):
+    """無框表格的截圖（tests/fixtures 的虛構咖啡館）：課表最後一列的列界切在字的下伸筆畫上，⑤ 量成靠下對齊，
+    輸出器把字墊高一個字型下緣（Loma 0.44 em，14 pt 約 6 pt），修之前可編輯 PDF 的字比原圖高 3.7 pt；Word 也要和 PDF 落在同一條基線。
+    判斷用相對位置（不受頁面大小推斷影響）：最後一列與上一列的基線距離，要等於原稿的列距 × 頁面縮放（差 ≤ 1.5 pt），Word 與 PDF 互差 ≤ 1 pt。"""
+    from mortise.pipeline import Pipeline
+    from mortise.tools import libreoffice
+
+    if not libreoffice.available():
+        pytest.skip("需要 LibreOffice")
+    src = Path(__file__).parents[1] / "fixtures" / "borderless_tables.pdf"
+    png = _photo_of(str(src), "screenshot", 9401, tmp_path)
+    pipe = Pipeline(tmp_path / "job")
+    pipe.start(png, png.name, Intent(outputs=[OutputFormat.PDF, OutputFormat("docx_fixed")]))
+    pipe.run()
+    pdf = pipe.output_path("pdf")
+    word = tmp_path / "word.pdf"
+    word.write_bytes(libreoffice.to_pdf(pipe.output_path("docx_fixed")))
+    src_doc = pdfium.PdfDocument(str(src))
+    src_w = src_doc[0].get_size()[0]
+    src_doc.close()
+    out_w = pipe.store.load("s5/styled_doc", StyledDoc).pages[0].width_pt
+    want = (_word_baselines(src, "16:00")[0] - _word_baselines(src, "14:00")[0]) * out_w / src_w
+    for out in (pdf, word):
+        got = _word_baselines(out, "16:00")[0] - _word_baselines(out, "14:00")[0]
+        assert abs(got - want) <= 1.5, (out.name, round(got, 2), round(want, 2))
+    for text in ("16:00", "Homework", "Films"):
+        a, b = _word_baselines(pdf, text), _word_baselines(word, text)
+        assert a and b and abs(a[0] - b[0]) <= 1.0, (text, a, b)

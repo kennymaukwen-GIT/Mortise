@@ -87,6 +87,8 @@ def test_add_format_runs_only_export_and_verify(client, corrected_job):
     job = corrected_job
     st = c.get(f"/api/jobs/{job}").json()
     assert st["outputs"] == ["pdf"] and st["output_errors"] == {}
+    rep0 = c.get(f"/api/jobs/{job}/report").json()
+    assert rep0["outputs"][0]["score"] == rep0["overall_score"]  # 只有一種格式：它自己的分數就是整體分數
     before = _snapshot(appmod, job)
     n_events = len(appmod.JOBS.progress[job].events)
 
@@ -116,6 +118,15 @@ def test_add_format_runs_only_export_and_verify(client, corrected_job):
     rep = c.get(f"/api/jobs/{job}/report").json()
     assert [o["format"] for o in rep["outputs"]] == ["pdf", "docx_fixed"]
     assert "docx_fixed" in {fr["format"] for fr in rep["format_reports"]}
+    # 各格式自己的分數（網頁顯示畫面上那個格式的）：PDF 的分數不因為多做一種格式而改變；
+    # 整體分數以最差的格式為準（最差＋0.1×（平均−最差），⑦寫的分數是小數三位）；工作狀態的 rounds 最後一筆與報告一致
+    scores = {o["format"]: o["score"] for o in rep["outputs"]}
+    assert all(isinstance(v, float) and 0 <= v <= 1 for v in scores.values()), scores
+    assert abs(scores["pdf"] - rep0["overall_score"]) < 0.002
+    worst, mean = min(scores.values()), sum(scores.values()) / len(scores)
+    assert abs(rep["overall_score"] - (worst + 0.1 * (mean - worst))) < 0.002
+    assert rep["rounds"][-1]["score"] == rep["overall_score"] and rep["rounds"][-1]["outputs"] == ["pdf", "docx_fixed"]
+    assert rep["rounds"][:-1] == rep0["rounds"]  # 之前的紀錄保留
     pages = c.get(f"/api/jobs/{job}/pages").json()
     assert set(pages[0]["result_images"]) == {"pdf", "docx_fixed"}
     im = c.get(f"/api/jobs/{job}/pages/1/image", params={"kind": "result", "format": "docx_fixed", "width": 400})
@@ -159,3 +170,52 @@ def test_later_correction_reexports_added_format(client, corrected_job):
     assert [o["format"] for o in rep["outputs"]] == ["pdf", "docx_fixed"]
     assert "docx_fixed" in {fr["format"] for fr in rep["format_reports"]}  # ⑦也驗證了後加的格式
     assert c.get(f"/api/jobs/{job}/download/docx_fixed").status_code == 200
+
+
+def test_failed_job_refuses_new_format(client):
+    """失敗的工作（①打不開截斷的 JPEG）加格式：回 409 與白話說明；格式清單不變、也不整份重跑。"""
+    c, _, appmod = client
+    broken = _jpeg(cut_off_photo())[:3000]
+    r = c.post("/api/jobs", files={"file": ("broken.jpg", broken, "image/jpeg")}, data={"outputs": "pdf"})
+    assert r.status_code == 201, r.text
+    job = r.json()["job_id"]
+    st = _wait(c, job)
+    assert st["status"] == "failed", st
+    runs = appmod.JOBS.progress[job].run_count
+    r = c.post(f"/api/jobs/{job}/outputs", json={"format": "docx_fixed"})
+    assert r.status_code == 409, r.text
+    assert "沒有完成" in r.json()["detail"]
+    time.sleep(0.5)
+    st = c.get(f"/api/jobs/{job}").json()
+    assert st["status"] == "failed" and st["outputs"] == ["pdf"] and st["output_errors"] == {}
+    assert appmod.JOBS.progress[job].run_count == runs  # 沒有重跑
+
+
+def test_add_format_while_running_keeps_progress_and_reports_once(client):
+    """工作還在跑時加格式：狀態不會退回「排隊中、進度 0」，進度不倒退；只在全部（含新格式）做完時才回報完成一次，
+    完成時報告裡已經有新格式（網頁不會誤報「沒有做出來」）。"""
+    c, _, appmod = client
+    img = np.ascontiguousarray(cut_off_photo()[:, ::-1])  # 和其他測試不同的照片
+    r = c.post("/api/jobs", files={"file": ("run.jpg", _jpeg(img), "image/jpeg")}, data={"outputs": "pdf"})
+    job = r.json()["job_id"]
+    t0 = time.time()
+    while c.get(f"/api/jobs/{job}").json()["status"] != "running" and time.time() - t0 < 60:
+        time.sleep(0.05)
+    r = c.post(f"/api/jobs/{job}/outputs", json={"format": "docx_fixed"})
+    assert r.status_code == 202, r.text
+    assert r.json()["status"] == "running" and r.json()["outputs"] == ["pdf", "docx_fixed"]
+    seen = []
+    while time.time() - t0 < 300:
+        st = c.get(f"/api/jobs/{job}").json()
+        seen.append((st["status"], st["progress"]))
+        if st["status"] in ("done", "failed"):
+            break
+        time.sleep(0.1)
+    assert st["status"] == "done", st
+    progress = [p for _, p in seen]
+    assert progress == sorted(progress), seen  # 進度不倒退
+    rep = c.get(f"/api/jobs/{job}/report").json()
+    assert [o["format"] for o in rep["outputs"]] == ["pdf", "docx_fixed"]  # 宣告完成時新格式已經做好
+    finals = [e for e in appmod.JOBS.progress[job].events if e.get("stage") is None and e.get("status") in ("done", "failed")]
+    assert len(finals) == 1, finals  # 中間那一次結束時沒有對外宣告完成
+    assert appmod.JOBS.progress[job].run_count == 2

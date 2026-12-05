@@ -31,15 +31,28 @@ export function checkFile(file: { name: string; type: string; size: number }, ac
 }
 
 /**
- * The file picker's `accept` list: JPEG first and no HEIC. iPhones then hand over photos from the library as JPEG
- * (iOS converts HEIC to the first listed image type; listing HEIC keeps HEIC). Reported in WebKit bug reports and
- * not yet checked on a real iPhone here: see docs/mobile.md. HEIC that still arrives is converted in lib/imagePrep.ts.
+ * The file picker's `accept` list: JPEG first and no HEIC (sources and what each browser does: docs/mobile.md §3).
+ * - iPhone photo library: WebKit asks the picker for the "compatible" form (HEIC → JPEG) whatever `accept` says
+ *   (WKFileUploadPanel.mm; the option to keep the original format is off by default).
+ * - Safari on a Mac: a HEIC file is converted to the first listed type the system can write, so JPEG first matters;
+ *   with only `image/*` it is not converted (WebKit commits 1fd3fe3f40, ac5ea97ba2).
+ * - Listing `image/heic` made Safari 17 turn JPEG and PNG into HEIC (fixed in WebKit 4a46daaf00): never list it.
+ * HEIC that still arrives (e.g. from the Files app on another browser) is converted in lib/imagePrep.ts.
  */
 export function pickerAccept(accepted: string[]): string {
   const mimes = accepted.filter((m) => !/^image\/hei[cf]/i.test(m));
   const ordered = [...mimes.filter((m) => m === "image/jpeg"), ...mimes.filter((m) => m !== "image/jpeg")];
   return [...new Set([...ordered, ".jpg", ".jpeg", ".png", ".pdf"])].join(",");
 }
+
+/**
+ * `accept` of the "Take a photo" input (with capture="environment"). Image types only, so the camera opens directly:
+ * iOS opens it when an accepted type is an image type (WKFileUploadPanel.mm), Chrome on Android when every accepted
+ * type is an image type (SelectFileDialog.java). A photo from the iOS camera is always handed over as a JPEG
+ * ("image.jpg", without the camera facts); JPEG first so that, without a camera, the picker that opens instead also
+ * hands over JPEG. Checked in the browsers' source code, not on a real phone (docs/mobile.md §3).
+ */
+export const CAMERA_ACCEPT = "image/jpeg,image/png";
 
 /** Sniff the first bytes so a renamed file is caught before upload. */
 export async function sniff(file: Blob): Promise<"pdf" | "png" | "jpeg" | null> {

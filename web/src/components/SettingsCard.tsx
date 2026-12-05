@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState, type Dispatch } from "react";
 import { downloadUrl } from "../api/client";
-import type { FormatInfo, PageSizePreset } from "../api/types";
+import type { CorrectionIn, FormatInfo, PageSizePreset } from "../api/types";
 import { useI18n } from "../i18n/I18n";
 import { formatLabel, formatName, shortFormatLabel } from "../lib/catalog";
 import { fmtMm, orient, ptToMm, SIZE_MAX_MM, SIZE_MIN_MM, type Orientation } from "../lib/units";
-import { blocks, canAddFormat, effectiveOrientation, resolveOrigin, resolveTarget, sourceOrientation } from "../state/derive";
+import { blocks, canAddFormat, effectiveOrientation, resolveOrigin, resolveTarget, sizeGuess, sizeNameFor, sourceOrientation, type SizeGuess } from "../state/derive";
 import { ratingFeedback } from "../state/feedback";
 import type { Action, State } from "../state/store";
 import type { FeedbackState } from "../state/useFeedback";
@@ -21,6 +21,79 @@ export interface SettingsCardProps {
   onConvertAgain: () => void;
   /** Ratings and reports of the job on screen. */
   feedback?: FeedbackState;
+  /** Sends corrections for the job on screen (a size picked from the guesses; reruns from step 2, nothing is uploaded again). */
+  onCorrect?: (items: CorrectionIn[]) => Promise<void>;
+}
+
+/** Photos: the paper size the system guessed, how sure it is, and a one-click picker for other likely sizes. */
+function SizeGuessBlock({ guess, disabled, onCorrect }: { guess: SizeGuess; disabled?: boolean; onCorrect?: (items: CorrectionIn[]) => Promise<void> }) {
+  const { t, lang } = useI18n();
+  const uid = useId();
+  const [error, setError] = useState(false);
+  const w = fmtMm(guess.w);
+  const h = fmtMm(guess.h);
+  const value = guess.name
+    ? t("card.sizeNamed", { name: sizeNameFor(guess.name, lang), w, h })
+    : guess.user || !guess.inferred
+      ? t("card.sizePlain", { w, h })
+      : guess.nearName
+        ? t("card.sizeNear", { name: sizeNameFor(guess.nearName, lang), w, h })
+        : guess.verdict === "assumed"
+          ? t("card.sizeAssumed", { w, h })
+          : t("card.sizeNonstandard", { w, h });
+  const pick = async (i: number) => {
+    const c = guess.candidates[i];
+    if (!c || !onCorrect) return;
+    setError(false);
+    try {
+      await onCorrect([{ field: "size", value: { width: c.w, height: c.h, unit: "mm" } }]);
+    } catch {
+      setError(true);
+    }
+  };
+  return (
+    <div className={"result-card__size" + (guess.confirm ? " result-card__size--confirm" : "")} data-testid="size-guess">
+      <div className="result-card__size-row">
+        <span className="result-card__label result-card__label--small">{guess.user ? t("card.sizeUser") : t("card.sizeGuess")}</span>
+        <span className="result-card__size-value" data-testid="size-guess-value">
+          {value}
+        </span>
+      </div>
+      {guess.confirm && guess.confidence != null && (
+        <p className="result-card__size-note" data-testid="size-confirm">
+          {t("card.sizeConfirm", { pct: Math.round(guess.confidence * 100) })}
+        </p>
+      )}
+      {guess.candidates.length > 0 && onCorrect && (
+        <div className="pill-select pill-select--small">
+          <select
+            id={uid + "-pick"}
+            aria-label={t("card.sizeChange")}
+            value=""
+            disabled={disabled}
+            data-testid="size-pick"
+            onChange={(e) => {
+              const i = Number(e.target.value);
+              if (e.target.value !== "" && Number.isFinite(i)) void pick(i);
+            }}
+          >
+            <option value="">{t("card.sizePick")}</option>
+            {guess.candidates.map((c, i) => (
+              <option key={c.name} value={i}>
+                {t("card.sizeOption", { name: sizeNameFor(c.name, lang), w: fmtMm(c.w), h: fmtMm(c.h) })}
+              </option>
+            ))}
+          </select>
+          <Caret className="pill-select__caret" />
+        </div>
+      )}
+      {error && (
+        <p className="card-error" role="alert">
+          {t("card.sizeFailed")}
+        </p>
+      )}
+    </div>
+  );
 }
 
 /** "Rate page n" with stars, what was saved, and what happens with feedback. */
@@ -109,7 +182,7 @@ function PairInputs(props: {
   );
 }
 
-export function SettingsCard({ state, dispatch, formats, formatsError, presets, onConvert, onConvertAgain, feedback }: SettingsCardProps) {
+export function SettingsCard({ state, dispatch, formats, formatsError, presets, onConvert, onConvertAgain, feedback, onCorrect }: SettingsCardProps) {
   const { t, lang } = useI18n();
   const uid = useId();
   const [touched, setTouched] = useState({ origin: false, target: false });
@@ -175,6 +248,7 @@ export function SettingsCard({ state, dispatch, formats, formatsError, presets, 
   // Every format this job has made (the one on screen first); older jobs only know the format they were made in.
   const shown = state.jobFormat ?? s.format;
   const made = [shown, ...state.jobOutputs.filter((f) => f !== shown)];
+  const guess = done ? sizeGuess(state.pages?.[0]) : null;
 
   return (
     <div className="side">
@@ -360,11 +434,19 @@ export function SettingsCard({ state, dispatch, formats, formatsError, presets, 
       {done && (
         <section className="result-card" aria-label={t("card.resultTitle")}>
           <div className="result-card__score">
-            <span className="result-card__label">{t("card.score")}</span>
+            <span className="result-card__label">
+              {state.overallScore != null ? t("card.scoreOf", { format: formatName(shown, formats, lang) }) : t("card.score")}
+            </span>
             <span className="result-card__value" data-testid="score">
               {state.score != null ? `${Math.round(state.score * 100)}%` : "—"}
             </span>
           </div>
+          {state.overallScore != null && (
+            <p className="result-card__overall" data-testid="score-overall">
+              {t("card.scoreOverall", { pct: Math.round(state.overallScore * 100) })}
+            </p>
+          )}
+          {guess && <SizeGuessBlock guess={guess} disabled={busy || state.progress.background} onCorrect={onCorrect} />}
           {state.noGraphics && (
             <p className="result-card__warn" role="note" data-testid="no-graphics">
               {t("done.noGraphics")}

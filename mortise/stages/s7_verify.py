@@ -18,7 +18,7 @@
 
 整體分數（overall_score）
   每個輸出格式各算一個分數（各頁的平均），整體分數 = 最差的格式 ＋ format_mean_weight（0.1）×（各格式的平均 − 最差）。
-  報告 notes 的第一行列出各格式的分數；用代用值的格式會寫明原因。
+  報告 notes 的第一行列出各格式的分數（有整頁以圖片輸出的頁面時，那個警告在最前面）；用代用值的格式會寫明原因。
 
   各格式每一頁的分數 = 畫面分數 × 逐行分數。
     PowerPoint（LibreOffice 當替身引擎渲染）：畫面分數 = 0.5 × 渲染的相似度 ＋ 0.5 × 文字框與表格中「文字一致、斷行一致、
@@ -28,6 +28,9 @@
     沒有驗證模組、或這台機器驗證不了的格式（Excel、InDesign 等；沒有 LibreOffice 時的 Word 與 PowerPoint）：
       用 7A 中性渲染的分數（相似度 × 中性渲染的逐行分數）當「代用值」，報告寫明「這個格式的檔案本身沒有驗證」。
     沒有任何輸出格式：中性渲染的分數。
+  ③影像辨識失敗、整頁改以圖片輸出（文字不可編輯）的頁面：各格式這一頁的分數最多 image_fallback_cap（0.3），
+    並在 notes 最前面寫明。圖片和原圖長得一模一樣，不設上限的話逐行比對會給接近滿分，把失敗看成進步。
+  各格式自己的分數另存在報告的 format_scores（OutputFormat.value → 分數），網頁與成績單讀這個欄位。
   逐行分數（mortise/verify/lines.py）：拿同一份渲染結果，逐行檢查③讀到的每一行字在成品上找不找得到、有沒有錯位、
     有沒有和別的行疊在一起、換行是否相同、字的顏色是否相同、有沒有多出原圖沒有的字。輸出檔讀得回文字時（PDF、SVG、
     LibreOffice 的渲染、中性渲染）也比對「原位置上寫的是什麼字」。沒有任何可判斷的行（例如整頁都是圖）時，逐行分數不算，只看畫面分數。
@@ -83,7 +86,7 @@ from ..verify import lines as line_check
 from . import s2_page, s3_recognize
 
 NAME = "s7"
-VERSION = "6"
+VERSION = "7"
 
 # 逐行文字對照的問題說明前面加的渲染來源
 _WHERE = {OutputFormat.PDF: "可編輯 PDF", OutputFormat.SVG: "SVG", OutputFormat.PPTX: "PowerPoint 經 LibreOffice 渲染",
@@ -271,8 +274,25 @@ def run(
                                for p in pages}
         else:
             per_format[fmt] = dict(neutral_page)
+    # ③影像辨識失敗、整頁以圖片輸出的頁面：分數設上限（見模組開頭「整體分數」）
+    fallback = sorted(el.page_index for el in elements if any(n.startswith("影像辨識失敗") for n in el.notes))
+    cap = float(c.get("image_fallback_cap", 0.3))
+    if fallback:
+        def _capped(by_page: dict) -> dict:
+            return {k: (min(v, cap) if v is not None and k in fallback else v) for k, v in by_page.items()}
+
+        neutral_page = _capped(neutral_page)
+        per_format = {fmt: _capped(by_page) for fmt, by_page in per_format.items()}
     overall, summary = _combine(per_format, neutral_page, proxies, unverified, float(c.get("format_mean_weight", 0.1)))
+    format_scores = {fmt.value: sum(v) / len(v) for fmt, by_page in per_format.items()
+                     if (v := [x for x in by_page.values() if x is not None])}
     head = [summary] if summary else []
+    if fallback:
+        where = "、".join(f"第 {i + 1} 頁" for i in fallback)
+        head.insert(0, f"注意：{where}影像辨識失敗，整頁以圖片輸出、文字不可編輯；這些頁的分數上限是 {cap:g}（圖片和原圖一樣，不代表還原成功）。")
+        pages = [p.model_copy(update={"issues": [Issue(severity=Severity.ERROR, code="image_fallback",
+                                                        message="影像辨識失敗，這一頁整頁以圖片輸出，文字不可編輯。")] + p.issues})
+                 if p.page_index in fallback else p for p in pages]
     for p in pages:
         if p.page_index in target_lines:
             head.append(f"第 {p.page_index + 1} 頁（{_WHERE[OutputFormat.PPTX]}）{target_lines[p.page_index].summary()}")
@@ -290,7 +310,7 @@ def run(
     return FidelityReport(
         neutral_engine=neutral_engine, target_engine=target_engine, pages=pages, overall_score=overall,
         field_counts=counts, corrections_proposed=proposals, round=round_no, notes=notes, target_render=target_render,
-        format_reports=format_reports,
+        format_reports=format_reports, format_scores=format_scores,
     )
 
 

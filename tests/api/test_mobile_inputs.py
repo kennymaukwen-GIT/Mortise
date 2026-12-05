@@ -117,6 +117,11 @@ def test_exif_orientation_upright_through_all_stages(client, upright, orientatio
     assert spec.aspect_ratio > 1.2  # 高 ÷ 寬（A4 約 1.41）
     g = c.get(f"/api/jobs/{job}/pages/1/geometry").json()
     assert (g["source"]["width"], g["source"]["height"]) == (1100, 1300)
+    # 照片的尺寸推斷交給網頁：依據、推斷、候選（第一個有 verdict）、量到的長寬比、自動採用的門檻
+    pg = c.get(f"/api/jobs/{job}/pages").json()[0]
+    assert pg["size_basis"] in ("standard", "measured", "assumed") and pg["size_inferred"] is True
+    assert pg["size_name"] == spec.size_name and pg["size_auto_accept"] == pytest.approx(0.6)
+    assert pg["size_candidates"] and pg["size_candidates"][0].get("verdict") and pg["measured_aspect_ratio"] > 1.2
 
     # 網頁拖四角用的原圖（未攤平）：直的，而且和直式照片長得一樣
     src = Image.open(io.BytesIO(c.get(f"/api/jobs/{job}/pages/1/image", params={"kind": "source", "width": 440}).content))
@@ -200,6 +205,45 @@ def test_photo_without_camera_exif_is_still_a_photo(tmp_path, upright, camera):
     assert ("camera" in doc.metadata) == camera
 
 
+# ---------------------------------------------------------------------- 兩支手機同時上傳
+
+
+def test_two_photos_at_once_recognize_one_at_a_time(client, upright, monkeypatch):
+    """區網模式下常有兩支手機同時上傳。③量字型用的 FreeType 字型物件整個行程共用一份，兩份工作同時跑③會讓伺服器當掉
+    （修之前實測：兩張照片同時上傳，約 7 秒後 malloc／free 記憶體錯誤，3 次都當）。
+    這裡確認：預設 2 條工作執行緒時兩份照片都做完，而且③（真的在算的時候）同一時間只有一份。"""
+    import threading
+
+    from mortise.stages import s3_recognize
+
+    c, _, appmod = client
+    assert appmod.JOBS.pool._max_workers >= 2  # 預設設定：兩份工作可以同時跑
+    original = s3_recognize.run
+    guard = threading.Lock()
+    seen = {"now": 0, "most": 0, "calls": 0}
+
+    def counted(*args, **kwargs):
+        with guard:
+            seen["now"] += 1
+            seen["calls"] += 1
+            seen["most"] = max(seen["most"], seen["now"])
+        try:
+            time.sleep(0.3)  # 讓兩份工作有機會撞在一起
+            return original(*args, **kwargs)
+        finally:
+            with guard:
+                seen["now"] -= 1
+
+    monkeypatch.setattr(s3_recognize, "run", counted)
+    images = [_rotated_jpeg(upright, 1), _rotated_jpeg(np.ascontiguousarray(upright[:, ::-1]), 1)]  # 兩張不同的照片（不共用快取）
+    ids = [c.post("/api/jobs", files={"file": (f"two-{i}.jpg", data, "image/jpeg")}, data={"outputs": "pdf"}).json()["job_id"]
+           for i, data in enumerate(images)]
+    states = [_wait(c, j) for j in ids]
+    assert [s["status"] for s in states] == ["done", "done"], [s.get("error") for s in states]
+    assert seen["calls"] == 2
+    assert seen["most"] == 1
+
+
 # ---------------------------------------------------------------------- 區網開啟（python -m mortise serve --lan）
 
 
@@ -238,13 +282,16 @@ def test_terminal_qr_decodes():
     from mortise.serve import qr_terminal
 
     url = "http://192.168.1.23:8000/"
-    lines = qr_terminal(url, quiet=2, color=False).split("\n")
+    lines = qr_terminal(url, color=False).split("\n")
     grid = []
     for line in lines:
         top = [ch in "█▀" for ch in line]
         bottom = [ch in "█▄" for ch in line]
         grid += [top, bottom]
-    assert _decode(grid, quiet=2) == url
+    # 預設四周留白 4 個模組（QR code 標準的要求）：上面 4 列、左邊 4 欄都是空的
+    assert not any(any(r) for r in grid[:4]) and not any(r[c] for r in grid for c in range(4))
+    assert any(grid[4])
+    assert _decode(grid, quiet=0) == url
     colored = qr_terminal(url)
     assert colored.startswith("\x1b[30;107m") and "\x1b[0m" in colored  # 白底黑字，深色主題的終端機也掃得到
 
@@ -277,6 +324,9 @@ def test_serve_banner_and_cli(capsys):
 
     text = serve.banner("0.0.0.0", 8000, ["http://192.168.1.23:8000/"], color=False)
     assert "http://192.168.1.23:8000/" in text and "信任的 Wi-Fi" in text and "█" in text
+    assert "淺色背景" in text and "VPN" in text  # 沒有色碼：提醒深色背景可能掃不到；開著 VPN 的提醒
+    colored = serve.banner("0.0.0.0", 8000, ["http://192.168.1.23:8000/"], color=True)
+    assert "淺色背景" not in colored and "VPN" in colored
     local = serve.banner("127.0.0.1", 8000, [], color=False)
     assert "127.0.0.1:8000" in local and "█" not in local
     with pytest.raises(SystemExit):

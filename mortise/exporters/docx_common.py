@@ -1057,6 +1057,36 @@ def _cell_top_margin(c, ctx: Ctx) -> float:
     return max(0.0, top + max(want) - (0.8 * ls.value if exact else max(engine)))
 
 
+def _cell_bottom_margin(c, ctx: Ctx) -> float:
+    """寫進 Word 的儲存格下邊距（成品文件的 pt，尚未乘 ctx.scale）：_cell_top_margin 的靠下對齊版。
+    可編輯 PDF 把靠下對齊格子的最後一行基線放在「格子下緣 − 下邊距 − 最後一行字型的 hhea 下緣 × 字級」（ai_pdf._cell_lines），
+    字型是 PDF 內嵌的字型；LibreOffice 放在「下邊距 + 寫入字型的 hhea 下緣 × 字級」之上（單倍行距）或「下邊距 + 0.2 × 行高」之上（固定行高）。
+    兩者差多少，下邊距就加減多少（實測：截圖表格最後一列靠下對齊，PDF 內嵌 Loma（下緣 0.44 em）、Word 寫 Arial（0.21 em），
+    14 pt 的字 Word 版比 PDF 版低 3.3 pt）。最後一段的各段字型取最大的下緣（最後一行通常就是整段的字）；其他行距不換算。"""
+    bottom = c.margins_pt[2]
+    if c.v_align != "bottom" or not c.paragraphs or not c.paragraphs[-1].runs:
+        return bottom
+    sp = c.paragraphs[-1]
+    ls = sp.line_spacing.value if sp.line_spacing else None
+    exact = ls is not None and ls.mode.value == "exact"
+    if ls is not None and not exact and not (ls.mode.value == "multiple" and abs(ls.value - 1.0) < 1e-6):
+        return bottom
+    want, engine = [], []
+    for r in sp.runs:
+        if not r.text.strip():
+            continue
+        desc = next((v for v in (font_descent_em(f) for f in (r.font.family.value, r.font.verification_family) if f) if v is not None), None)
+        wfam = (r.font.verification_family or r.font.family.value) if r.font.east_asian else ctx.font_name(r.font, record=False)
+        first, lh = font_first_baseline_em(wfam), font_line_height_em(wfam)
+        if desc is None or first is None or lh is None:
+            return bottom
+        want.append(desc * r.size_pt.value)
+        engine.append((lh - first) * r.size_pt.value)
+    if not want:
+        return bottom
+    return max(0.0, bottom + max(want) - (0.2 * ls.value if exact else max(engine)))
+
+
 _CELL_WRAP_SLACK_PT = 1.5  # 原圖只有一行的儲存格段落，寫入字型排出來的寬度之外再留這麼多（pt）才不會被折行（初始值：大於 twip 取整與字型微差，小於一個字寬）
 
 
@@ -1177,6 +1207,10 @@ def build_table(
     # （兩種軟體都照各段落自己的段前排），字才會落在各自的基線上。Word 照格子各自的上邊距排，結果相同。
     want_top = {rc: _cell_top_margin(c, ctx) for rc, c in starts.items()}
     row_top = [min([v for (r0, _k), v in want_top.items() if r0 == r], default=0.0) for r in range(nrows)]
+    # 下邊距同理（實測：同一列三個靠下對齊的格子下邊距 2、5、3 pt，LibreOffice 都照 5 pt 排）：w:tcMar 下邊距寫這一列最小的值，
+    # 多出來的部分寫成最後一段的「段後」距離。
+    want_bottom = {rc: _cell_bottom_margin(c, ctx) for rc, c in starts.items()}
+    row_bottom = [min([v for (r0, _k), v in want_bottom.items() if r0 == r], default=0.0) for r in range(nrows)]
 
     def cell_props(tc, c, span: int, vmerge: Optional[str], row: int) -> None:
         pr = sub(tc, "w:tcPr")
@@ -1201,7 +1235,7 @@ def build_table(
                 ctx.degrade(tbl.id, "儲存格底色透明度", "Word 儲存格底色沒有透明度，以不透明顏色輸出", True)
         m = sub(pr, "w:tcMar")
         left, right = _cell_side_margins(c, ctx, sum(widths[c.col:c.col + span]))
-        for side, v in zip(("top", "left", "bottom", "right"), (row_top[row], left, c.margins_pt[2], right)):
+        for side, v in zip(("top", "left", "bottom", "right"), (row_top[row], left, row_bottom[row], right)):
             sub(m, f"w:{side}", {"w:w": twip(v * s), "w:type": "dxa"})
         sub(pr, "w:vAlign", {"w:val": {"top": "top", "middle": "center", "bottom": "bottom"}.get(c.v_align, "top")})
 
@@ -1223,9 +1257,12 @@ def build_table(
                 cell_props(tc, c, span, "restart" if c.row_span > 1 else None, r)
                 latin, ea = context_fonts(c.paragraphs, ctx)
                 extra = want_top[(r, k)] - row_top[r]
+                extra_b = want_bottom[(r, k)] - row_bottom[r]
                 for j, sp in enumerate(c.paragraphs):
                     if j == 0 and extra > 0.005:
                         sp = sp.model_copy(update={"space_before_pt": sp.space_before_pt + extra})
+                    if j == len(c.paragraphs) - 1 and extra_b > 0.005:
+                        sp = sp.model_copy(update={"space_after_pt": sp.space_after_pt + extra_b})
                     tc.append(build_paragraph(sp, ctx, tbl.id, latin, ea, styles.get(sp.style_id or ""), diff))
                 if not c.paragraphs:
                     tc.append(el("w:p"))
@@ -1987,6 +2024,29 @@ def font_ascent_em(family: str) -> Optional[float]:
             val = None
         _HHEA_ASCENT_CACHE[family] = val
     return _HHEA_ASCENT_CACHE[family]
+
+
+_HHEA_DESCENT_CACHE: dict[str, Optional[float]] = {}
+
+
+def font_descent_em(family: str) -> Optional[float]:
+    """字型的 hhea 下緣（em，正值）：可編輯 PDF 把靠下對齊格子的最後一行基線放在「下邊距 + 下緣 × 字級」之上（見 _cell_bottom_margin）。
+    和 font_ascent_em 一樣只找這個字族本身；找不到回傳 None。"""
+    if family not in _HHEA_DESCENT_CACHE:
+        val = None
+        try:
+            from fontTools.ttLib import TTFont
+
+            from ..tools import fontfind
+
+            found = fontfind.find_file(family)
+            if found is not None:
+                f = TTFont(found[0], fontNumber=found[1], lazy=True)
+                val = abs(f["hhea"].descent) / f["head"].unitsPerEm
+        except Exception:
+            val = None
+        _HHEA_DESCENT_CACHE[family] = val
+    return _HHEA_DESCENT_CACHE[family]
 
 
 def font_first_baseline_em(family: str) -> Optional[float]:

@@ -335,3 +335,21 @@ def test_transparent_svg_page_is_flagged(poster):
     chosen = s7_verify.run(*args, [clear], none_cfg, poster["store"])  # 使用者自己選了透明：只寫說明，不扣分
     assert [i.severity for i in codes(chosen)] == [Severity.INFO]
     assert chosen.overall_score == pytest.approx(ok.overall_score, abs=0.01)
+
+
+def test_format_scores_are_stored_per_format(poster, good):
+    """各格式自己的分數另存在 format_scores（網頁與成績單讀這個欄位，不必解析 notes）。只有一種格式時就等於整體分數。"""
+    assert set(good.format_scores) == {"pdf"}
+    assert good.format_scores["pdf"] == pytest.approx(good.overall_score, abs=1e-4)
+
+
+def test_whole_page_image_fallback_is_capped(poster):
+    """③影像辨識失敗、整頁以圖片輸出：圖片和原圖一模一樣，逐行比對會給接近滿分。分數要有上限，notes 最前面要寫明。
+    （審查實測：兩欄履歷合成照片整頁變成圖片，⑦ 反而是 .995。）這裡把第 1 頁的③結果加上失敗的說明來模擬。"""
+    els = [poster["elements"][0].model_copy(update={"notes": ["影像辨識失敗（IndexError: list index out of range），這一頁以整張圖片輸出。"]})]
+    out = s6_export.run(poster["styled"], OutputFormat.PDF, "poster", poster["cfg"], poster["store"])
+    report = s7_verify.run(poster["doc"], poster["specs"], els, poster["layout"], poster["styled"], [out], poster["cfg"], poster["store"])
+    cap = float(poster["cfg"].section("verify")["image_fallback_cap"])
+    assert report.overall_score <= cap + 1e-9 and report.format_scores["pdf"] <= cap + 1e-9
+    assert "影像辨識失敗" in report.notes[0] and "上限" in report.notes[0]
+    assert any(i.code == "image_fallback" for i in report.pages[0].issues)
