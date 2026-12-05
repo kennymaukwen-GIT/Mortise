@@ -119,7 +119,7 @@ def verify_pdf(path: str, fmt: OutputFormat, specs: list[PageSpec], elements: li
             if i < n and (by_position or same_pages):
                 reader = pdf.PageReader(pdoc, i)
                 try:
-                    image = reader.render(verify_dpi(float(vc.get("render_dpi", 100)), sp, spec))
+                    image = reader.render(verify_dpi(float(vc.get("render_dpi", 100)), sp, spec, cfg))
                     got, width = read[i] if i in read else read_page(reader, i, cfg)
                 finally:
                     reader.close()

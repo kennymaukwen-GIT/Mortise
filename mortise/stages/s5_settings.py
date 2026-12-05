@@ -156,10 +156,16 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
         text_boxes: list[StyledTextBox] = []
         for tb in pl.text_boxes:
             sps: list[StyledParagraph] = []
+            box = _box(tb.quad, w, el.production_line.value == "image")
+            single = sum(len(pars[pid].line_ids) for pid in tb.paragraph_ids) == 1
+            wrap = not (single and c["single_line_no_wrap"])
             for i, pid in enumerate(tb.paragraph_ids):
                 p = pars[pid]
                 p_lines = [lines[i2] for i2 in p.line_ids]
                 runs = _runs(p_lines, p.joiners, w, c, subs, doc_fonts)
+                if wrap:
+                    indent = p.first_line_indent * w
+                    runs = _keep_breaks(runs, lambda: _runs(p_lines, p.joiners, w, c, subs, doc_fonts, snap=False), p_lines, p.joiners, box.w, indent, _slack_pt(c, w))
                 for r in runs:
                     sig = (r.font.family.value, r.size_pt.value, r.bold, r.italic, r.color.hex)
                     style_counter[sig] += len(r.text)
@@ -174,12 +180,9 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
                         role=p.role.value, source_line_count=len(p.line_ids),
                     )
                 )
-            box = _box(tb.quad, w, el.production_line.value == "image")
-            single = sum(sp.source_line_count for sp in sps) == 1
-            wrap = not (single and c["single_line_no_wrap"])
             if wrap:
                 # 多留一點寬度，降低目標軟體因字寬略有出入而提早折行的機率；位置依對齊方式錨定
-                slack = c["box_width_slack_pt"]
+                slack = _slack_pt(c, w)
                 align = sps[0].align
                 dx = 0.0 if align in (Align.LEFT, Align.JUSTIFY) else (-slack if align == Align.RIGHT else -slack / 2)
                 box = box.model_copy(update={"x": box.x + dx, "w": box.w + slack})
@@ -1118,9 +1121,10 @@ def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict) -> dict[i
     return out
 
 
-def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: dict[str, str], doc_fonts: dict[str, str] | None = None, settled: dict | None = None) -> list[StyledRun]:
+def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: dict[str, str], doc_fonts: dict[str, str] | None = None, settled: dict | None = None, snap: bool = True) -> list[StyledRun]:
     """把一段的各行接起來，樣式相同的相鄰文字併成一段。量測產線的值先做段落內定案（_settle）；
-    呼叫端已經在更大的範圍定案過（例如整張表格，見 _table）就傳 settled 進來。"""
+    呼叫端已經在更大的範圍定案過（例如整張表格，見 _table）就傳 settled 進來。
+    snap=False 時字級不吸附格點（給 _keep_breaks 比較斷行用）。"""
     step = f"{NAME}.font_size@{VERSION}"
     if settled is None:
         settled = _settle(lines, w, c, doc_fonts or {})
@@ -1132,8 +1136,12 @@ def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: di
                 text = joiners[i - 1] + text
             if id(r) in settled:
                 pt, err, family, fconf, bold, italic = settled[id(r)]
-                size = _snap_size(pt, c, r.font_size, step, err)
+                size = _snap_size(pt, c, r.font_size, step, err) if snap else measured(round(pt, 3), r.font_size.confidence, r.font_size.source, step, error=err or None)
                 font = _font(r, subs, family, fconf)
+            elif not snap:
+                size = measured(round(r.font_size.value * w, 3), r.font_size.confidence, r.font_size.source, step)  # 同 _snap_size 不吸附的結果
+                font = _font(r, subs)
+                bold, italic = r.bold.value, r.italic.value
             else:
                 size = _snap_size(r.font_size.value * w, c, r.font_size, step)
                 font = _font(r, subs)
@@ -1157,6 +1165,78 @@ def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: di
     if out:  # 段尾的空白沒有意義
         out[-1] = out[-1].model_copy(update={"text": out[-1].text.rstrip()})
     return [r for r in out if r.text]
+
+
+def _slack_pt(c: dict, page_w: float) -> float:
+    """會換行的文字框多留的寬度（pt），見 settings.box_width_slack_pt。"""
+    return float(c["box_width_slack_pt"])
+
+
+_WRAP_EPS_PT = 0.05  # 與 ai_pdf 的 wrap_epsilon_pt 相同：斷行寬度的浮點容許誤差
+_EM_CACHE: dict[tuple, float | None] = {}
+
+
+def _em(ch: str, family: str, bold: bool) -> float | None:
+    key = (ch, family, bold)
+    if key not in _EM_CACHE:
+        from ..exporters.docx_common import text_width_pt
+
+        _EM_CACHE[key] = text_width_pt(ch, family, 1.0, bold)
+    return _EM_CACHE[key]
+
+
+def _wrap_starts(runs: list[StyledRun], width: float, indent: float) -> list[int] | None:
+    """用成品的字型（找不到就用驗證字型）把一段在 width（pt）裡貪婪斷行，回傳每行第一個字的序號。
+    斷行規則與各輸出器共用的 ai_pdf._break_lines 相同。量不到字型回傳 None。"""
+    from ..exporters.ai_pdf import _break_lines
+
+    chars: list[tuple[str, float]] = []
+    for rn in runs:
+        size = float(rn.size_pt.value)
+        for ch in rn.text:
+            em = _em(ch, rn.font.family.value, rn.bold)
+            if em is None:
+                em = _em(ch, rn.font.verification_family, rn.bold)
+            if em is None:
+                return None
+            chars.append((ch, em * size))
+    return [a for a, _ in _break_lines(chars, width - indent, width, True)]
+
+
+def _source_starts(runs: list[StyledRun], lines: list[TextLine], joiners: list[str]) -> list[int]:
+    """原圖每一行在接起來的段落文字裡從第幾個字開始（與 _runs 接字的方式相同：行首接上前一行的連接字）。"""
+    starts, pos = [], 0
+    for i, line in enumerate(lines):
+        if i > 0:
+            pos += len(joiners[i - 1]) if i - 1 < len(joiners) else 0
+        starts.append(pos)
+        pos += sum(len(r.text) for r in line.runs)
+    return starts
+
+
+def _keep_breaks(runs: list[StyledRun], unsnapped, lines: list[TextLine], joiners: list[str], width: float, indent: float, slack: float) -> list[StyledRun]:
+    """字級吸附不可以改變斷行。
+
+    為什麼：吸附到整數或半點是為了讓使用者看到整齊的字級，本身不帶任何版面資訊；
+    但吸附的方向取決於量到的值落在格點的哪一邊，同一張照片只要頁面大小差一點（字級的 pt 數跟著等比例變），
+    就會一下吸大、一下吸小。吸小時每行變窄，下一行的第一個字可能被拉上來（實測：同一張投影片照片，
+    同一段在不同頁面大小吸到 18.33／19.0／19.72 pt（換回原尺寸），19.0 時「inside」擠進上一行，逐行分數 0.89 → 0.74）；
+    吸大時可能放不下，多折一行。往下吸附一樣會把字拉上來，所以唯一一定安全的做法是「不吸附」。
+
+    做法：用成品字型在兩個寬度（PDF／SVG 的斷行寬度＝原框寬，以及 Word／PowerPoint 的框寬＝原框寬＋餘裕）各排一次，
+    吸附後的斷行與不吸附的不同、也不是原圖的斷行，就整段改回不吸附的字級。量不到字型時照舊吸附。
+    unsnapped 是產生不吸附版本的函式（大多數段落用不到，省得每段都算兩次）。"""
+    if not any(r.size_pt.source == Provenance.SNAPPED for r in runs):
+        return runs
+    raw = unsnapped()
+    src = _source_starts(runs, lines, joiners)
+    for bw in (width + _WRAP_EPS_PT, width + slack):
+        a, b = _wrap_starts(runs, bw, indent), _wrap_starts(raw, bw, indent)
+        if a is None or b is None:
+            return runs
+        if a != b and a != src:
+            return raw
+    return runs
 
 
 def _same_color(a: Color, b: Color, source: Provenance) -> bool:

@@ -44,7 +44,7 @@ from ..config import Config
 from ..exporters import ai_pdf
 from ..exporters import svg as svgx
 from ..pipeline.store import Store
-from ..stages.s7_verify import content_region, similarity, source_frame, verify_dpi
+from ..stages.s7_verify import content_region, similarity, source_frame, tolerance_scale, verify_dpi
 from . import lines as line_check
 
 DEFAULTS: dict[str, Any] = {
@@ -592,17 +592,19 @@ def verify(output: OutputFile, specs: list[PageSpec], elements: list[ElementList
         for eid, dist in _source_offsets(i, read, want_lines, book, elements, layout, styled):
             offsets.append(dist)
             per_box.setdefault(eid, dist)  # 每個框的第一行
+        spec = next((s for s in specs if s.page_index == i), None)
+        # 容許差是「原尺寸頁面」的 pt 數：頁面設大設小時跟著工作影像的像素換算（s7_verify.tolerance_scale）
+        tol = p["position_tolerance_pt"] * tolerance_scale(p["render_dpi"], page, spec, cfg)
         for eid, dist in per_box.items():
-            if dist > p["position_tolerance_pt"]:
+            if dist > tol:
                 issues.append(Issue(severity=Severity.WARNING, code="source_position_offset", element_id=eid, message=f"第一行的位置與原圖相差 {dist:.1f} pt（這是成品文件的排版與原圖的差，不是 SVG 寫錯）。"))
         sim: Optional[float] = None
-        spec = next((s for s in specs if s.page_index == i), None)
         if resvg_py is not None and root is not None:
             try:
                 text, did = render_copy(root, book, others, bool(p["svg_emulate_bold"]), float(lp.get("faux_bold_stroke_ratio", 0.03)))
                 adjustments.update(did)
                 # 不鋪底色畫一次：透明的地方在深色模式的看圖軟體裡會變成黑底。比對時鋪白底（一般看圖軟體的樣子）
-                rgba = render(resvg_py, text, max(1, round(page.width_pt * verify_dpi(p["render_dpi"], page, spec) / 72.0)), book, background=None)
+                rgba = render(resvg_py, text, max(1, round(page.width_pt * verify_dpi(p["render_dpi"], page, spec, cfg) / 72.0)), book, background=None)
                 image = _on(rgba, (255, 255, 255))
                 clear = transparent_share(rgba)
                 renders.append((image, page.width_pt, page.height_pt))

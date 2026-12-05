@@ -38,7 +38,8 @@ from ..tools import pdfium as pdf
 from ..tools.units import to_pt
 
 NAME = "s2"
-VERSION = "8"  # 7：照片的尺寸推斷（吸附標準規格、重新攤平成標準長寬比、EXIF 焦距）；8：只在量測誤差內吸附、四角不可靠不吸附、整張圖就是頁面時照它的長寬比
+VERSION = "9"  # 7：照片的尺寸推斷（吸附標準規格、重新攤平成標準長寬比、EXIF 焦距）；8：只在量測誤差內吸附、四角不可靠不吸附、整張圖就是頁面時照它的長寬比；
+# 9：長寬比相同的尺寸一律請使用者確認（size_confirm、size_choices）、尺度線索（字的大小等）排預選、工作影像用家族的標準長寬比
 
 
 def _png(im: Image.Image) -> bytes:
@@ -325,7 +326,8 @@ def _image_geometry(doc: SourceDoc, ref, c: dict, corrections: list[Correction],
                 if user is None and not whole_ok:
                     notes.append("照片中找不到清楚的頁面邊緣，以整張圖為頁面。可以手動拉出四個角。")
                 if kind == InputType.PHOTO and sizes is not None:
-                    image_arr, matrix, aspect = _whole_image_size(arr, quad, whole_ok, cam_frame, sizes, user_wh, c, doc.media_type, geo)
+                    image_arr, matrix, aspect = _whole_image_size(arr, quad, whole_ok, cam_frame, sizes, user_wh, c, doc.media_type, geo,
+                                                                  dpi=ref.dpi_hint, camera=camera)
             else:
                 if kind == InputType.PHOTO and sizes is not None:
                     # s2.size（照片）：依長寬比決定尺寸；吸附到標準規格或使用者填的尺寸時，工作影像重新攤平成那個長寬比
@@ -335,6 +337,8 @@ def _image_geometry(doc: SourceDoc, ref, c: dict, corrections: list[Correction],
                         from ..recognition import page_size as _ps
 
                         pinfo["line_pitch_px"] = _ps.measure_line_pitch(flat)
+                    # 尺度線索（字的大小、字級格點、邊界、打孔、EXIF 對焦距離）：只用來在長寬比相同的規格裡排預選
+                    pinfo["scale_cues"] = _scale_cues(flat, im0, corners_src, (pw, ph), focal_px, pinfo["aspect"], c)
                     sdec = _photo_size(pinfo, sizes, user_wh, (flat.shape[1], flat.shape[0]), c)
                     tgt = sdec.get("target_aspect")
                     if tgt and abs(math.log(tgt / pinfo["aspect"])) > float(c.get("size_reaspect_min_rel", 0.001)):
@@ -349,7 +353,9 @@ def _image_geometry(doc: SourceDoc, ref, c: dict, corrections: list[Correction],
                 corners_l = [tuple(map(float, pt)) for pt in corners_src]
                 aspect = flat.shape[0] / flat.shape[1]
                 if geo.get("_size") is not None and geo["_size"].get("target_aspect"):
-                    aspect = float(geo["_size"]["target_aspect"])  # 吸附或使用者填的：用精確的長寬比（工作影像的像素取整差不到 0.1%）
+                    # 吸附或使用者填的：頁面用規格的確切長寬比。工作影像攤平成家族的標準長寬比（A 系列、JIS B 都是 √2），
+                    # 和確切值只差規格捨入到 mm（最多 0.34%）：在家族裡改選（A4 → A5）時工作影像不變，③不必重跑
+                    aspect = float(geo["_size"]["aspect"])
                 if getattr(quad, "aspect", None) is not None and method not in ("outline",):
                     aspect_err = float(quad.aspect.error)
                 if method == "user":
@@ -855,17 +861,70 @@ def _photo_size(info: dict, sizes: dict, user_wh: Optional[tuple[float, float]],
         lim = max(3.0 * float(info.get("sig_n", 0.0) or 0.0), float(c.get("size_user_mismatch", 0.02)))
         diff = math.log(ua / a)
         mismatch = {"measured": a, "rel": math.exp(diff) - 1} if abs(diff) > lim else None
-        return {"snapped": False, "verdict": "user", "name": "", "width_pt": uw, "height_pt": uh, "aspect": ua, "confidence": 1.0, "basis": "user",
-                "target_aspect": ua, "swapped": swapped, "user_wh": tuple(user_wh), "mismatch": mismatch, "candidates": [], "reason": "使用者填的尺寸"}
+        # 工作影像要不要重新攤平：和「沒有使用者尺寸時」會用的長寬比相差在 size_keep_image_rel 之內就不重做（同一張工作影像，③不重跑）。
+        # 例：自動推斷吸附到 √2 家族（工作影像是 √2），使用者在「這張紙是哪個尺寸？」選 A5（長寬比比 √2 長 0.33%）→ 工作影像不變，
+        # 頁面的長寬比用 A5 的確切值；選 Letter（差 9%）→ 重新攤平成 Letter 的長寬比（③要重跑）。
+        auto = _photo_size(info, sizes, None, page_px, c)
+        work = float(auto.get("target_aspect") or a)
+        keep = abs(math.log(ua / work)) <= float(c.get("size_keep_image_rel", 0.004))
+        table, _ = _photo_sizes(sizes, c)
+        return {"snapped": False, "verdict": "user", "name": "", "user_name": _standard_name(uw, uh, table), "width_pt": uw, "height_pt": uh,
+                "aspect": ua, "confidence": 1.0, "basis": "user", "target_aspect": work if keep else ua, "keep_image": keep, "swapped": swapped,
+                "user_wh": tuple(user_wh), "mismatch": mismatch, "candidates": [], "reason": "使用者填的尺寸", "confirm": False}
+    cues = info.get("scale_cues")
     hints = {"aspect_error": info["sig_n"] * a, "aspect_error_wide": info["sig_w"] * a, "wide_weight": info["q"], "page_px": tuple(page_px),
              "allow_snap": bool(info.get("allow_snap", True)), "unsure_reason": info.get("unsure_reason", "")}
     if info.get("line_pitch_px"):
         hints["line_pitch_px"] = info["line_pitch_px"]
+    if cues is not None:
+        hints["scale_cues"] = cues
+        hints["scale_trusted"] = getattr(cues, "dpi", None) is not None  # 掃描器 dpi：可信的絕對尺度
     table, priors = _photo_sizes(sizes, c)
-    d = page_size.decide(a, table, hints, {"size_priors": priors} if priors else None)
+    params = {"auto_accept": float(c.get("size_auto_accept", 0.6))}
+    if priors:
+        params["size_priors"] = priors
+    d = page_size.decide(a, table, hints, params)
     d["basis"] = "standard" if d["snapped"] else "measured"
-    d["target_aspect"] = d["aspect"] if d["snapped"] else None
+    d["target_aspect"] = (d.get("work_aspect") or d["aspect"]) if d["snapped"] else None
+    d["auto_accept"] = params["auto_accept"]
     return d
+
+
+def _standard_name(w: float, h: float, table: dict, tol_pt: float = 1.5) -> str:
+    """寬高（pt）剛好是規格表裡的某個尺寸（或它轉 90° 的另一方向）時回傳名稱（例如「A5 直」「B5 橫（JIS）」），否則空字串。
+    使用者在介面上點「A5」送出的修正單是 mm 取到 0.1，換成 pt 最多差 0.15 pt。"""
+    from ..recognition import page_size
+
+    for name, (sw, sh) in table.items():
+        if abs(sw - w) <= tol_pt and abs(sh - h) <= tol_pt:
+            return name
+    for name, (sw, sh) in table.items():
+        if abs(sh - w) <= tol_pt and abs(sw - h) <= tol_pt and abs(sw - sh) > tol_pt:
+            return page_size._rotated_name(name, sh, sw)
+    return ""
+
+
+def _scale_cues(page, im0, corners, size: tuple[int, int], focal_px: Optional[float], aspect: float, c: dict, dpi: Optional[float] = None,
+                camera: bool = False):
+    """量尺度線索（recognition/scale_cues）。page：攤平後的頁面影像；im0：原始照片（讀 EXIF 的對焦距離）；corners：頁面四角
+    （來源影像像素）；focal_px：EXIF 換算的焦距（像素，照片沒被裁切才有）。設定 size_use_scale_cues = false 時不量（回傳 None）。
+    量失敗也回傳 None（不中斷②）。"""
+    if not c.get("size_use_scale_cues", True):
+        return None
+    try:
+        import numpy as np
+
+        from ..recognition import scale_cues
+
+        params = dict(c.get("size_cue_params") or {})
+        focus = None
+        if im0 is not None and focal_px and corners is not None:
+            raw = scale_cues.read_focus_exif(im0)
+            if raw is not None and (raw["source"] != "AppleFocusDistanceRange" or c.get("size_focus_apple", False)):
+                focus = scale_cues.focus_width_mm(raw, np.asarray(corners, np.float64), size, float(focal_px), float(aspect), params)
+        return scale_cues.measure(page, params, exif_focus=focus, dpi=dpi, camera=camera)
+    except Exception:  # noqa: BLE001 —— 線索量不到就只靠先驗
+        return None
 
 
 def _photo_candidates(d: dict) -> list[dict]:
@@ -889,11 +948,23 @@ def _photo_candidates(d: dict) -> list[dict]:
 def _photo_size_fields(d: dict, info: dict) -> dict:
     """尺寸決定 → PageSpec 的 size_* 欄位（給前端顯示「這是推斷的、可以改」）。ambiguous 也有 size_name（先用的那個規格），
     信心值低於 size_auto_accept，介面應請使用者選。"""
-    out = {"size_name": d.get("name", "") if d.get("snapped") else "", "size_basis": d.get("basis", ""),
-           "size_inferred": d.get("basis") != "user"}
+    user = d.get("basis") == "user"
+    out = {"size_name": d.get("name", "") if d.get("snapped") else (d.get("user_name", "") if user else ""), "size_basis": d.get("basis", ""),
+           "size_inferred": not user}
     if info.get("aspect") is not None:
         out["measured_aspect_ratio"] = round(float(info["aspect"]), 5)
         out["measured_aspect_error"] = round(float(info.get("sig_n", 0.0)), 4)
+    # 要不要請使用者確認（使用者填的、或可信的掃描 dpi 吻合某個規格時不問）；給介面的按鈕（第一個是預選）
+    accept = float(d.get("auto_accept", 0.6))
+    confirm = (not user) and (bool(d.get("confirm", True)) or float(d.get("confidence", 0.0)) < accept)
+    out["size_confirm"] = confirm
+    out["size_confirm_reason"] = (d.get("confirm_reason") or "low_confidence") if confirm else ""
+    cap = float(d.get("conf_cap", 1.0))
+    out["size_choices"] = [{"name": x.name, "width_pt": round(float(x.width_pt), 3), "height_pt": round(float(x.height_pt), 3),
+                            "confidence": round(min(float(x.confidence), cap), 3)} for x in (d.get("choices") or [])] if not user else []
+    cues = info.get("scale_cues")
+    if cues is not None:
+        out["size_cues"] = cues.summary()
     return out
 
 
@@ -911,7 +982,7 @@ def _photo_size_unknown(pw: int, ph: int, user_wh: Optional[tuple[float, float]]
 
 
 def _whole_image_size(arr, quad, whole_ok: bool, cam_frame: bool, sizes: dict, user_wh: Optional[tuple[float, float]], c: dict, media_type: str,
-                      geo: dict):
+                      geo: dict, dpi: Optional[float] = None, camera: bool = False):
     """照片以整張圖為頁面時的尺寸（s2.size）。回傳（工作影像、來源 → 頁面的矩陣、長寬比）；決定放進 geo["_size"]、geo["_size_info"]。
     分三種：
       whole       find_page_quad 判定整張圖就是頁面（status ok：四周是均勻的頁邊色、或沒有感光雜訊），而且不是相機的原始畫面
@@ -941,6 +1012,8 @@ def _whole_image_size(arr, quad, whole_ok: bool, cam_frame: bool, sizes: dict, u
         return arr, full_m, ph / pw
     info = _whole_image_info(pw, ph, c, media_type)
     info["kind"] = mode
+    # 尺度線索；整張圖就是頁面（掃描）時另用檔案的 dpi（掃描器的常見值、沒有相機資訊才算，吻合某個規格就不必請使用者確認）
+    info["scale_cues"] = _scale_cues(arr, None, None, (pw, ph), None, ph / pw, c, dpi=dpi if mode == "whole" else None, camera=camera)
     d = _photo_size(info, sizes, user_wh, (pw, ph), c)
     if mode == "maybe_page":
         if d.get("basis") == "user" and d.get("mismatch"):
@@ -959,7 +1032,7 @@ def _whole_image_size(arr, quad, whole_ok: bool, cam_frame: bool, sizes: dict, u
     if tgt:
         if abs(math.log(tgt / (ph / pw))) > float(c.get("size_reaspect_min_rel", 0.001)):
             image, matrix = _resample_whole(arr, tgt)
-        aspect = float(tgt)
+        aspect = float(d.get("aspect") or tgt)  # 頁面用規格的確切長寬比；工作影像是家族的標準長寬比（見 _image_geometry）
     geo["_size"], geo["_size_info"] = d, info
     return image, matrix, aspect
 
@@ -1040,7 +1113,9 @@ def _size_note(d: dict, info: dict) -> str:
             note = (f"你填的是{filled} {f(ow)} × {f(oh)} mm，照片裡的紙是{paper}，已把寬高對調：頁面尺寸用 {f(wmm)} × {f(hmm)} mm，"
                     f"{where}。")
         else:
-            note = f"頁面尺寸用你填的 {f(wmm)} × {f(hmm)} mm，{where}。"
+            label = f"你選的「{d['user_name']}」" if d.get("user_name") else "你填的 "
+            tail = "（和照片裡的紙長寬比相同，工作影像不必重新攤平）。" if d.get("keep_image") else f"，{where}。"
+            note = f"頁面尺寸用{label}{f(wmm)} × {f(hmm)} mm{tail}"
         mis = d.get("mismatch")
         if mis:
             note += (f"提醒：你填的尺寸長寬比是 {d['aspect']:.3f}，照片量到 {mis['measured']:.3f}，相差 {100 * abs(mis['rel']):.0f}%，"
@@ -1053,6 +1128,12 @@ def _size_note(d: dict, info: dict) -> str:
         lead = "照片裡找不到紙的邊緣，但整張圖的長寬比剛好符合常見規格，可能是掃描 App 裁好的頁面；"
     elif info.get("kind") == "whole":
         lead = "整張圖就是頁面；"
+    if d.get("snapped") and d.get("confirm_reason") == "same_shape":
+        # 長寬比相同的尺寸有好幾個（A3、A4、A5…）：照片量不出實際大小，一律請使用者確認
+        others = [x.name for x in (d.get("family_sizes") or []) if x.name != d["name"]][:5]
+        why = (f"依字的大小等線索，「{d['name']}」最像" if d.get("scale_observable") else f"沒有其他線索，先用最常見的「{d['name']}」")
+        return (f"{lead}推斷頁面是「{d['name']}」（{f(wmm)} × {f(hmm)} mm）；但{'、'.join(others)}的長寬比都一樣，"
+                f"照片量不出實際大小（{why}）。這是推斷的，請確認是哪一個尺寸，不對請改選。")
     if d.get("verdict") == "ambiguous":
         return (f"{lead}推斷頁面可能是「{d['name']}」（{f(wmm)} × {f(hmm)} mm，信心值 {d['confidence']:.2f}；{d['reason']}）。"
                 f"這是推斷的，請選正確的尺寸或輸入實際尺寸。")
@@ -1064,5 +1145,10 @@ def _size_note(d: dict, info: dict) -> str:
 
 
 def geometry_key(spec: PageSpec) -> str:
-    """③只依賴頁面幾何與工作影像，不依賴比例尺：改尺寸不必重跑辨識。"""
-    return "|".join([spec.working_image.sha256, repr(spec.source_to_page), repr(spec.aspect_ratio), repr(spec.rotation_applied)])
+    """③只依賴頁面幾何與工作影像，不依賴比例尺：改尺寸不必重跑辨識。
+    影像輸入（照片、截圖）的③只讀工作影像的像素（影像產線），頁面的長寬比由工作影像本身決定（像素寬高已在雜湊裡），
+    所以不放 aspect_ratio：照片在長寬比相同的家族裡改選尺寸（A4 → A5，頁面長寬比只差規格捨入的 0.33%）時工作影像不變、
+    ③不重跑。PDF（quad_method 是 pdf_box）的③會用 aspect_ratio，照舊放進去。"""
+    if spec.quad_method == "pdf_box":
+        return "|".join([spec.working_image.sha256, repr(spec.source_to_page), repr(spec.aspect_ratio), repr(spec.rotation_applied)])
+    return "|".join([spec.working_image.sha256, repr(spec.source_to_page), repr(tuple(spec.working_image_size)), repr(spec.rotation_applied)])

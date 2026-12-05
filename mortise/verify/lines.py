@@ -45,6 +45,7 @@
        一部分找不到（line_partial，warning）：找到的比例低於 line_partial_min。
        和別的行疊在一起（line_overlap，error）。
        位置偏移（line_offset，warning）：偏移超過 max(line_offset_tolerance_pt, line_offset_tolerance_ratio × 字高)。
+         前一項是像素雜訊的下限：設定值是以 render_dpi 畫原尺寸頁面時的 pt 數，實際以渲染結果的像素計（頁面設大設小不變）。
          渲染結果若是替身引擎自己重新排字的（LibreOffice 代替 PowerPoint、Word，中性渲染），它的字距與項目符號後的
          間距本來就和目標軟體不同：水平方向放寬到 line_offset_relayout_ratio 個字高，垂直方向不放寬。
          可編輯 PDF 與 SVG 的每一行位置是寫死在檔案裡的，不放寬。
@@ -100,7 +101,8 @@ DEFAULTS: dict[str, Any] = {
     "line_color_angle": 20.0,  # 字的顏色：兩邊「字的顏色 − 底色」方向的夾角超過此值（度）就算顏色不同
     "line_conserve_min": 0.6,  # 沒有文字層時：找不到的行所在的範圍裡墨跡至少是原圖的此倍數，就改記成「字還在、位置不對」
     "line_crowded_share": 0.25,  # 疊字：這樣的段佔全行墨跡至少此比例，這一行就算和別的東西疊在一起
-    "line_offset_tolerance_pt": 2.5,  # 位置偏移的容許差（pt）
+    "line_offset_tolerance_pt": 2.5,  # 位置偏移的容許差（以 render_dpi 渲染原尺寸頁面時的 pt；實際換成渲染結果的像素，見 _summarize）
+    "render_dpi": 100,  # ⑦比對用渲染的基準解析度（[verify] render_dpi）：把上一項換成像素用
     "line_offset_tolerance_ratio": 0.1,  # 位置偏移的容許差（字高的比例）；兩者取大
     "line_offset_relayout_ratio": 0.35,  # 替身引擎（LibreOffice 代替 PowerPoint、中性渲染代替 Word）：水平偏移在此比例個字高以內不算
     "line_problem_floor": 0.02,  # 逐行分數：每一個內容問題（找不到、疊在一起）另外至少扣這麼多（乘上嚴重程度）
@@ -885,11 +887,15 @@ def _summarize(results: list[LineResult], scale_pt: float, p: dict, where: str, 
     for r in checked:
         if r.text_overlap_with and r.text_overlap_with not in landed_on:
             landed_on[r.text_overlap_with] = r
+    # 位置偏移容許差的下限是像素雜訊（字型微調、反鋸齒）：設定值是以 render_dpi 畫原尺寸頁面時的 pt 數（2.5 pt ≈ 3.5 像素），
+    # 換成渲染結果的像素再換回這一頁的 pt。⑦的渲染密度跟著工作影像的像素走（s7_verify.verify_dpi），所以頁面設大設小，
+    # 這個下限佔字高的比例不變；以前直接用 2.5 pt，同一張照片頁面設小一半時容許差等於大了一倍。原尺寸的原生 PDF 不受影響。
+    floor_pt = float(p["line_offset_tolerance_pt"]) * float(p.get("render_dpi", 100)) / 72.0 * scale_pt
     for r in checked:
         r.offset_pt *= scale_pt
         r.dx_pt *= scale_pt
         r.dy_pt *= scale_pt
-        tol = max(float(p["line_offset_tolerance_pt"]), float(p["line_offset_tolerance_ratio"]) * r.font_pt)
+        tol = max(floor_pt, float(p["line_offset_tolerance_ratio"]) * r.font_pt)
         tol_x = max(tol, float(p["line_offset_relayout_ratio"]) * r.font_pt) if relayout else tol
         quote = f"「{_clip(r.text)}」"
         cands: list[tuple[float, str, Severity, str, str]] = []  # （嚴重程度、狀態、等級、代碼、說明）

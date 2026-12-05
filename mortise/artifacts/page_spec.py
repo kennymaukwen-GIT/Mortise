@@ -52,11 +52,18 @@ class PageSpec(Model):
     # ---- 照片的尺寸推斷（s2.size 照片路線追加；給前端顯示「這是推斷的、可以改」；PDF 與截圖留預設值）----
     # 信心值在 page_width_pt.confidence；候選在 size_candidates（第一個的 verdict：snapped、ambiguous（幾個規格分不出來，先用這個）、
     # near（最接近這個規格但沒套用）、nonstandard、assumed、user）
-    size_name: str = ""  # 吸附到的標準規格名稱（例如「A4 直」）；非標準尺寸、使用者填的尺寸留空
+    size_name: str = ""  # 吸附到的標準規格名稱（例如「A4 直」）；使用者選了標準尺寸時是那個名稱；非標準尺寸、使用者填的非標準尺寸留空
     size_basis: str = ""  # 尺寸怎麼來的：user（使用者填的）、standard（長寬比符合標準規格，已吸附）、measured（非標準：長寬比照量的，大小是推估）、assumed（找不到紙，假設的）
     size_inferred: bool = False  # 尺寸是推斷的（不是使用者填的、也不是檔案內建的）：介面應提示可以改
     measured_aspect_ratio: Optional[float] = None  # 吸附或改成使用者尺寸之前量到的長寬比（高 ÷ 寬）
     measured_aspect_error: Optional[float] = None  # 量到的長寬比的相對誤差（1σ，大部分情況；無單位）
+    # ---- 照片的紙張大小要不要請使用者確認（s2.size 照片路線追加；PDF 與截圖留預設值）----
+    # 長寬比相同的尺寸（A3、A4、A5、A6、B4、B5）照片量不出實際大小：一律請使用者確認，預選最可能的那個；
+    # 使用者填過尺寸、或可信的掃描 dpi 吻合某個規格時不問。使用者選了標準尺寸時 size_name 是那個名稱（size_basis 為 user）。
+    size_confirm: bool = False  # 要請使用者確認紙張大小
+    size_confirm_reason: str = ""  # same_shape（長寬比相同的尺寸有好幾個，大小量不出來）、low_confidence（信心值低）；不必確認時為空字串
+    size_choices: list[dict] = []  # 給介面的按鈕（名稱、寬 pt、高 pt、信心值；第一個是預選）：同家族有兩個以上時就是同家族的尺寸
+    size_cues: dict = {}  # 尺度線索的摘要（recognition/scale_cues.ScaleCues.summary()：內文字高佔頁寬的比例、邊界、對焦距離等；只有數字）
 
     @property
     def page_height_pt(self) -> float:

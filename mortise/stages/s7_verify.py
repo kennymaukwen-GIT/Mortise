@@ -136,21 +136,58 @@ def content_region(image: Image.Image, page) -> Image.Image:
 
 
 MAX_RENDER_PIXELS = 40_000_000  # 比對用渲染的整頁像素上限（與②工作影像的上限 max_working_pixels 預設值相同）
+_SAME_DENSITY = 0.005  # 渲染密度與 render_dpi 相差不到這個比例就照 render_dpi 畫（工作影像寬度取整到像素造成的差，不是真的大小不同）
 
 
-def verify_dpi(dpi: float, page, spec: PageSpec | None) -> float:
-    """比對用的渲染解析度。有 placement 時依縮放比例調整，讓原始內容那一塊的像素數與不縮放時相同
-    （縮小到小紙張時不會因為像素太少而失真，放大到大海報時也不必畫出巨大的影像）；調整幅度限制在 4 倍以內。
-    不論有沒有 placement，整頁的像素數都不超過 MAX_RENDER_PIXELS：大型看板、海報的實際尺寸（或多打一個 0）
+def natural_dpi(spec: PageSpec | None, cfg: Config | None = None) -> Optional[float]:
+    """工作影像「原本」的像素密度（每英吋幾個像素），⑦的渲染解析度與 pt 容許差都以它為準（見 verify_dpi）。
+    從 PDF 畫出來的工作影像（原生、混合、掃描 PDF；PageSpec.quad_method 是 pdf_box）：②用 [page] working_dpi（150）畫。
+    影像檔（照片、截圖）：當成 [page] assumed_image_dpi（96），和②對沒有尺寸資訊的影像的假設相同。
+    不知道工作影像怎麼來的（quad_method 空白，例如測試自己組的 PageSpec）時回傳 None：照舊以 pt 為準。"""
+    method = getattr(spec, "quad_method", "") if spec is not None else ""
+    if not method or not getattr(spec, "working_image_size", None):
+        return None
+    pc = cfg.section("page") if cfg is not None else {}
+    if method == "pdf_box":
+        return float(pc.get("working_dpi", 150))
+    return float(pc.get("assumed_image_dpi", 96))
+
+
+def verify_dpi(dpi: float, page, spec: PageSpec | None, cfg: Config | None = None) -> float:
+    """比對用的渲染解析度：讓「原始內容那一塊」畫出來的像素數 = 工作影像的像素數 × dpi ÷ natural_dpi，與頁面設成多大無關。
+
+    為什麼跟著工作影像的像素走，而不是固定的 dpi
+      照片量不出實際大小，②推斷的頁寬（或使用者改的尺寸）可能是真的兩倍或一半；同一張照片、同樣的內容，頁面設大一倍，
+      固定 100 dpi 就畫出四倍的像素，逐行比對的字高（像素）跟著變，模糊、墨跡門檻、偏移的像素雜訊全都不同，分數忽高忽低
+      （修改前同一張 A4 照片只改頁寬：k 0.5 → 1.18，可編輯 PDF 0.375 → 0.709）。工作影像的像素才是這一頁實際有的資訊量。
+      原生 PDF 與沒有 dpi 標記的截圖在原本的大小下，算出來剛好就是 dpi（與修改前完全相同）。
+    有指定輸出尺寸時（placement）一樣：原始內容那一塊的像素數不隨縮放改變（取代以前「依縮放比例調整、限制在 4 倍以內」）。
+    不知道工作影像怎麼來的（natural_dpi 是 None）時，照舊用 dpi（有 placement 時依縮放比例調整）。
+    不論如何，整頁的像素數都不超過 MAX_RENDER_PIXELS：大型看板、海報的實際尺寸（或多打一個 0）
     不會讓渲染要求幾 GB 的記憶體而讓整個服務崩潰；工作影像本身也有同樣的上限，畫得更大並不會比得更準。"""
     pl = getattr(page, "placement", None)
-    if pl is not None and spec is not None and pl.w > 0:
+    nat = natural_dpi(spec, cfg)
+    content_pt = pl.w if pl is not None and pl.w > 0 else float(getattr(page, "width_pt", 0) or 0)
+    if nat is not None and content_pt > 0:
+        d = dpi * float(spec.working_image_size[0]) * 72.0 / (nat * content_pt)
+        if abs(d / dpi - 1.0) > _SAME_DENSITY:
+            dpi = d
+    elif pl is not None and spec is not None and pl.w > 0:
         s = pl.w / max(spec.page_width_pt.value, 1e-6)
         dpi = dpi * min(4.0, max(0.25, 1.0 / s))
     w, h = float(getattr(page, "width_pt", 0) or 0), float(getattr(page, "height_pt", 0) or 0)
     if w > 0 and h > 0 and (w * dpi / 72.0) * (h * dpi / 72.0) > MAX_RENDER_PIXELS:
         dpi = 72.0 * (MAX_RENDER_PIXELS / (w * h)) ** 0.5
     return dpi
+
+
+def tolerance_scale(dpi: float, page, spec: PageSpec | None, cfg: Config | None = None) -> float:
+    """⑦以 pt 寫的容許差（位置誤差合格線等）要乘的倍數 = dpi ÷ verify_dpi(...)。
+    這些容許差量的是像素雜訊（量測誤差、字型微調），設定值是「以 render_dpi 畫原尺寸的頁面」時的 pt 數；
+    頁面設大一倍時，同樣的像素雜訊是兩倍的 pt，容許差也要跟著兩倍，判斷才與頁面設成多大無關。
+    原生 PDF 與沒有 dpi 標記的截圖在原本的大小下是 1（與修改前相同）。"""
+    d = verify_dpi(dpi, page, spec, cfg)
+    return dpi / d if d > 0 else 1.0
 
 
 def source_frame(page) -> tuple[float, float, float]:
@@ -265,9 +302,10 @@ def run(
     neutral_page = {p.page_index: (p.neutral_similarity * _line_factor(neutral_lines.get(p.page_index)) if p.neutral_similarity is not None else None)
                     for p in pages}
     per_format: dict[OutputFormat, dict[int, Optional[float]]] = {}
+    tol_scale = {spec.page_index: tolerance_scale(c["render_dpi"], sp, spec, cfg) for spec, sp in zip(specs, styled.pages)}
     for fmt in formats:
         if fmt == OutputFormat.PPTX and fmt in verified:
-            per_format[fmt] = {p.page_index: _pptx_page_score(p, target_lines.get(p.page_index), c) for p in pages}
+            per_format[fmt] = {p.page_index: _pptx_page_score(p, target_lines.get(p.page_index), c, tol_scale.get(p.page_index, 1.0)) for p in pages}
         elif fmt in verified:
             fr = next(r for r in format_reports if r.format == fmt)
             per_format[fmt] = {p.page_index: _readback_page_score(fr, p.page_index, format_lines.get((fmt, p.page_index)), neutral_page.get(p.page_index))
@@ -319,12 +357,13 @@ def _line_factor(found) -> float:
     return found.score if found is not None and found.score is not None else 1.0
 
 
-def _pptx_page_score(p: PageReport, found, c) -> float:
-    """PowerPoint（LibreOffice 渲染）這一頁的分數：(0.5 × 相似度 ＋ 0.5 × 文字框一致率) × 逐行分數。渲染結果少了這一頁是 0。"""
+def _pptx_page_score(p: PageReport, found, c, tol_scale: float = 1.0) -> float:
+    """PowerPoint（LibreOffice 渲染）這一頁的分數：(0.5 × 相似度 ＋ 0.5 × 文字框一致率) × 逐行分數。渲染結果少了這一頁是 0。
+    位置誤差合格線 position_tolerance_pt 乘上 tol_scale（tolerance_scale：頁面設大設小時跟著工作影像的像素換算）。"""
     if p.target_similarity is None:
         return 0.0
     boxes = [e for e in p.elements if e.kind in ("text_box", "table")]
-    good = [e for e in boxes if e.text_match and e.linebreak_match and (e.position_error_pt or 0.0) <= c["position_tolerance_pt"]]
+    good = [e for e in boxes if e.text_match and e.linebreak_match and (e.position_error_pt or 0.0) <= c["position_tolerance_pt"] * tol_scale]
     text_score = len(good) / len(boxes) if boxes else 1.0
     return (0.5 * p.target_similarity + 0.5 * text_score) * _line_factor(found)
 
@@ -552,7 +591,7 @@ def _neutral_verify(out: OutputFile, specs, styled, pages, cfg: Config, store: S
             sp = styled.pages[spec.page_index]
             reader = pdf.PageReader(pdoc, spec.page_index)
             try:
-                image = reader.render(verify_dpi(c["render_dpi"], sp, spec))
+                image = reader.render(verify_dpi(c["render_dpi"], sp, spec, cfg))
                 glyphs = line_check.glyphs_from_lines(*_read_back(reader, spec.page_index, cfg)) if checker is not None else None
             finally:
                 reader.close()
@@ -595,7 +634,7 @@ def _target_verify(rendered_pdf: bytes, specs, elements, layout, styled, pages, 
                 try:
                     boxes = reader.boxes()
                     matrix, dw, dh = s2_page.pdf_matrix(boxes.get("crop", boxes["media"]), reader.rotation())
-                    image = reader.render(verify_dpi(c["render_dpi"], sp, spec))
+                    image = reader.render(verify_dpi(c["render_dpi"], sp, spec, cfg))
                     r_lines = [t for t in s3_recognize.read_text_lines(reader, spec.page_index, matrix, dw, rc) if not t.hidden]
                 finally:
                     reader.close()
@@ -608,6 +647,8 @@ def _target_verify(rendered_pdf: bytes, specs, elements, layout, styled, pages, 
                     found_lines[spec.page_index] = found
                 w = sp.width_pt
                 k, ox, oy = source_frame(sp)  # 來源文字行（原始頁面的相對座標）→ 輸出頁面 pt
+                ts = tolerance_scale(c["render_dpi"], sp, spec, cfg)  # pt 容許差跟著工作影像的像素換算（頁面設大設小，判斷不變）
+                pos_tol, fix_tol = c["position_tolerance_pt"] * ts, c["position_fix_threshold_pt"] * ts
                 pl = layout.pages[spec.page_index]
                 src_lines = {t.id: t for t in el.texts}
                 pars = {p.id: p for p in pl.paragraphs}
@@ -668,9 +709,9 @@ def _target_verify(rendered_pdf: bytes, specs, elements, layout, styled, pages, 
                                 field="pptx.width_adjust_pt", new_value=round(delta, 2), instruction="斷行與原圖不一致，調整文字框寬度後重試。",
                                 source=CorrectionSource.VERIFY, round=round_no + 1,
                             ))
-                    elif pos is not None and pos > c["position_tolerance_pt"]:
+                    elif pos is not None and pos > pos_tol:
                         issues.append(Issue(severity=Severity.WARNING, code="position_offset", element_id=e.element_id, message=f"位置與原圖相差 {pos:.1f} pt。"))
-                    if breaks_ok and pos is not None and pos > c["position_fix_threshold_pt"] and round_no < c["max_rounds"]:
+                    if breaks_ok and pos is not None and pos > fix_tol and round_no < c["max_rounds"]:
                         # 文字與斷行都對，只是整個框偏了（各引擎放第一行的位置不同）：把框移回去
                         proposals.append(Correction(
                             id=f"v{round_no + 1}-{e.element_id}-offset", target_stage=6, target_step="s6.pptx", page_index=spec.page_index, element_id=e.element_id,

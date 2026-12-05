@@ -116,6 +116,11 @@ DEFAULT_PARAMS: dict = {
     "closest_tie_rel": 0.015,
     "near_conf_scale": 0.25,  # decide()：near（最接近某規格但不吸附）時的信心值 = 此值 × 該規格家族的信心值（初始值）
     "default_long_pt": 841.89,  # decide()：非標準尺寸又沒有尺度線索時，長邊先假設成 A4 的長邊（pt）（初始值）
+    # ---- 要不要請使用者確認（decide()；創辦人 2026-12-05 的決定：長寬比相同的尺寸一律請使用者確認）----
+    "auto_accept": 0.6,  # 信心值低於這個就請使用者確認（與 [page] size_auto_accept 相同，②會傳進來）
+    "trusted_share_min": 0.9,  # 有可信的絕對尺度（掃描 dpi）時，選中的規格在家族裡佔這個比例以上才不問（初始值）
+    "choice_min_conf": 0.05,  # 家族只有一個規格時，給介面的按鈕另加信心值至少這個的候選（初始值）
+    "choice_max": 4,  # 同上，按鈕最多幾個
 }
 
 _FAMILY_NAMES = [(math.sqrt(2.0), "ISO A"), (792.0 / 612.0, "Letter"), (16 / 9, "16:9"), (4 / 3, "4:3"), (16 / 10, "16:10"), (14 / 8.5, "Legal")]
@@ -168,14 +173,16 @@ def _expand(sizes: dict[str, tuple[float, float]], p: dict) -> list[dict]:
         items += extra
     for it in items:
         it["slide"] = _is_slide(it.get("from", it["name"]), max(it["w"], it["h"]), min(it["w"], it["h"]), p) if it["rotated"] else _is_slide(it["name"], it["w"], it["h"], p)
-    # 家族：依長寬比分群（貪婪，依長寬比排序後相鄰的歸一群）
+    # 家族：依長寬比分群（依長寬比排序後，和前一個相差在 family_tol 之內就同一群；單一連結）。
+    # 以前是和「這一群的第一個」比，A6（1.4095）開頭的話 B4（1.4163）、A5（1.4189）會被切到另一群，
+    # A5 就變成和 A4 對抗的「另一個家族」。ISO A、JIS B 都是 √2 的長方形、只差規格捨入到 mm（±0.34%），應該同一群。
     items.sort(key=lambda it: it["h"] / it["w"])
     fam_id, last = -1, None
     for it in items:
         r = it["h"] / it["w"]
         if last is None or abs(math.log(r / last)) > p["family_tol"]:
             fam_id += 1
-            last = r
+        last = r
         it["family_id"] = fam_id
     for fid in range(fam_id + 1):
         mem = [it for it in items if it["family_id"] == fid]
@@ -188,17 +195,24 @@ def _expand(sizes: dict[str, tuple[float, float]], p: dict) -> list[dict]:
 
 
 def _scale_likelihood(it: dict, hints: dict, p: dict) -> tuple[float, list[str]]:
-    """家族內分大小的尺度似然與說明。"""
-    L = 1.0
+    """家族內分大小的尺度似然與說明（回傳對數似然，避免好幾個線索相乘後下溢）。
+    hints["scale_cues"]（recognition/scale_cues.ScaleCues）：②照片路線量的尺度線索（字的大小、字級格點、邊界、對焦距離、打孔、
+    掃描 dpi），由它自己算這個尺寸的對數似然與說明。"""
+    logL = 0.0
     why = []
     page_px = hints.get("page_px")
     wpx = float(page_px[0]) if page_px is not None else None
+    cues = hints.get("scale_cues")
+    if cues is not None:
+        lc, wc = cues.loglik(it["w"], it["h"], it.get("from", it["name"]), it["slide"])
+        logL += lc
+        why += wc
     dpi = hints.get("dpi")
     if dpi and wpx:
         sig = float(hints.get("dpi_sigma", p["dpi_sigma"]))
         implied = wpx / float(dpi) * 72.0
         z = math.log(implied / it["w"]) / sig
-        L *= math.exp(-0.5 * z * z)
+        logL += -0.5 * z * z
         why.append(f"依 {float(dpi):g} dpi 推得頁寬 {implied:.0f} pt，與本尺寸 {it['w']:.0f} pt 相差 {100 * (implied / it['w'] - 1):+.1f}%")
     tp = hints.get("text_px")
     if tp is not None and wpx:
@@ -212,7 +226,7 @@ def _scale_likelihood(it: dict, hints: dict, p: dict) -> tuple[float, list[str]]
             else:
                 mu, sg, kind = p["text_doc_pt"], p["text_doc_log_sigma"], "文件"
             z = math.log(body_pt / mu) / sg
-            L *= math.exp(-0.5 * z * z)
+            logL += -0.5 * z * z
             why.append(f"內文字級中位數 {med:.1f} px 換算為 {body_pt:.1f} pt（{kind}典型 {mu:g} pt）")
     lp = hints.get("line_pitch_px")
     if lp is not None and wpx:
@@ -226,9 +240,9 @@ def _scale_likelihood(it: dict, hints: dict, p: dict) -> tuple[float, list[str]]
             else:
                 mu, sg, kind = p["line_pitch_doc_pt"], p["line_pitch_doc_log_sigma"], "文件"
             z = math.log(pitch_pt / mu) / sg
-            L *= math.exp(-0.5 * z * z)
+            logL += -0.5 * z * z
             why.append(f"內文行距 {med:.1f} px 換算為 {pitch_pt:.1f} pt（{kind}典型 {mu:g} pt）")
-    return L, why
+    return logL, why
 
 
 def infer_size(
@@ -274,6 +288,7 @@ def infer_size(
     n_fam = len({it["family_id"] for it in items})
     p_std = 1.0 - p["p_nonstandard_prior"]
     scale_any = bool((hints.get("dpi") or hints.get("text_px") is not None or hints.get("line_pitch_px") is not None) and hints.get("page_px") is not None)
+    scale_any = scale_any or bool(hints.get("scale_cues") is not None and hints["scale_cues"].informative())
     if p["prior_mode"] == "size":
         sp = {**p["photo_size_priors"], **p["size_priors"]}  # size_priors 的同名項蓋過照片的預設先驗
 
@@ -303,16 +318,20 @@ def infer_size(
     # 非標準假設：似然常數；尺度似然取 1（非標準尺寸對尺度線索沒有預測）
     L_none = math.exp(-0.5 * p["nonstandard_k"] ** 2) if sig_w is None else 1.0 / float(p["nonstandard_log_range"])
     ev_none = p["p_nonstandard_prior"] * L_none
-    ev = np.array([r["prior"] * r["La"] * r["Ls"] for r in rows])
-    # 尺度似然只在家族內有意義：把每個家族的尺度似然正規化成「平均為 1」，避免它改變家族之間的比較
+    ev = np.array([r["prior"] * r["La"] for r in rows])
+    # 尺度似然只在家族內有意義（長寬比相同、只差大小）：每個家族的尺度似然除以「依先驗加權的平均」，
+    # 家族的總證據因此不變，尺度線索只在家族裡重新分配（例如 A4 → A5），不改變家族之間（例如 A4 對 Letter）的比較。
+    # 以對數計算（好幾個線索相乘時不會下溢）。
     fam_ids = np.array([r["it"]["family_id"] for r in rows])
+    logls = np.array([r["Ls"] for r in rows], dtype=np.float64)
+    priors = np.array([r["prior"] for r in rows], dtype=np.float64)
     for fid in set(fam_ids.tolist()):
         m = fam_ids == fid
-        ls = np.array([rows[i]["Ls"] for i in np.where(m)[0]])
-        if ls.max() > 0:
-            ev[m] = ev[m] / max(ls.mean(), 1e-300)
-        else:
-            ev[m] = np.array([rows[i]["prior"] * rows[i]["La"] for i in np.where(m)[0]])
+        lm = logls[m]
+        wm = np.maximum(priors[m], 1e-300)
+        top = float(lm.max())
+        logmean = top + math.log(float(np.sum(wm * np.exp(lm - top))) / float(np.sum(wm)))
+        ev[m] = ev[m] * np.exp(lm - logmean)
     total = ev.sum() + ev_none
     post = ev / total if total > 0 else np.zeros_like(ev)
     out = []
@@ -385,6 +404,64 @@ def decide(
     hints: dict | None = None,
     params: dict | None = None,
 ) -> dict:
+    """照片用：決定頁面尺寸（見 _decide_core），另加「要不要請使用者確認」與給介面的按鈕清單（創辦人 2026-12-05 的決定）：
+
+    confirm（要請使用者確認）：
+        - 用了標準規格（snapped、ambiguous），而那個規格屬於「長寬比相同的家族」（家族裡有兩個以上的規格，例如 A3、A4、A5、A6、
+          B4、B5）：照片量不出實際大小，不論信心值一律請使用者確認，預選最可能的那個（沒有尺度線索時是先驗最高的 A4）。
+          例外：有可信的絕對尺度（hints["scale_trusted"]，例如整張圖就是頁面的掃描檔、dpi 是掃描器的常見值），
+          而且家族裡選中的那個佔了 trusted_share_min 以上。使用者填的尺寸不經過這裡（②直接照用）。
+        - 其他情況信心值低於 auto_accept 就要確認（near、nonstandard 一定要）。
+    confirm_reason："same_shape"（長寬比相同、大小量不出來）、"low_confidence"（信心值低）、""（不必確認）。
+    family_sizes：選中規格的家族成員（依信心值由高到低；第一個是選中的），每個是 SizeCandidate。
+    choices：給介面的按鈕（第一個是預選）：同家族有兩個以上時就是 family_sizes；否則是選中（或最接近）的規格加上其他信心值
+        至少 choice_min_conf 的候選（最多 choice_max 個）。
+    work_aspect：工作影像要攤平成的長寬比（只在用了標準規格時）：家族成員長寬比的幾何平均（ISO A、JIS B 就是 √2）。
+        同一個家族的規格只差捨入到 mm（A5 比 √2 長 0.33%、A6 短 0.34%），工作影像用同一個長寬比，
+        使用者在家族裡改選（A4 → A5）時工作影像不變、不必重跑③辨識；頁面的長寬比（aspect）仍用選中規格的確切值。
+    """
+    p = _p(params)
+    out = _decide_core(aspect_ratio, sizes, hints, params)
+    hp = dict(hints or {})
+    cands_all: list[SizeCandidate] = out.pop("_all", None) or list(out.get("candidates") or [])
+    accept = float(p["auto_accept"])
+    out["family_sizes"], out["choices"], out["work_aspect"] = [], [], None
+    lead_name = out.get("name") if out.get("snapped") else out.get("near")
+    lead = next((c for c in cands_all if c.name == lead_name), None) if lead_name else None
+    if out.get("snapped") and lead is not None:
+        fam = sorted([c for c in cands_all if c.family == lead.family], key=lambda c: (c.name != lead.name, -c.confidence))
+        out["family_sizes"] = fam
+        out["work_aspect"] = float(math.exp(np.mean([math.log(c.height_pt / c.width_pt) for c in fam])))
+        share = lead.confidence / max(sum(c.confidence for c in fam), 1e-12)
+        trusted = bool(hp.get("scale_trusted")) and share >= float(p["trusted_share_min"])
+        if len(fam) >= 2 and not trusted:
+            out["confirm"], out["confirm_reason"] = True, "same_shape"
+        elif float(out.get("confidence", 0.0)) < accept:
+            out["confirm"], out["confirm_reason"] = True, "low_confidence"
+        else:
+            out["confirm"], out["confirm_reason"] = False, ""
+        out["scale_trusted"] = trusted
+    else:
+        out["confirm"], out["confirm_reason"], out["scale_trusted"] = True, "low_confidence", False
+    if len(out["family_sizes"]) >= 2:
+        out["choices"] = list(out["family_sizes"])
+    else:
+        lst = [lead] if lead is not None else []
+        for c in sorted(cands_all, key=lambda c: -c.confidence):
+            if len(lst) >= int(p["choice_max"]):
+                break
+            if c.confidence >= float(p["choice_min_conf"]) and all(c.name != x.name for x in lst):
+                lst.append(c)
+        out["choices"] = lst
+    return out
+
+
+def _decide_core(
+    aspect_ratio: float,
+    sizes: dict[str, tuple[float, float]],
+    hints: dict | None = None,
+    params: dict | None = None,
+) -> dict:
     """照片用：決定頁面尺寸（要不要吸附到標準規格、用哪一個大小），給②直接採用。
 
     做法
@@ -421,7 +498,7 @@ def decide(
     q["prior_mode"] = "size"
     q.setdefault("p_nonstandard_prior", p["p_nonstandard_photo"])
     cands = infer_size(a, sizes, hints, q)
-    out: dict = {"verdict": "nonstandard", "snapped": False, "name": "", "aspect": a, "candidates": cands[:5],
+    out: dict = {"verdict": "nonstandard", "snapped": False, "name": "", "aspect": a, "candidates": cands[:5], "_all": cands,
                  "scale_observable": any(c.scale_evidence for c in cands)}
     if not cands:
         w = float(p["default_long_pt"]) / max(a, 1.0) if a > 0 else float(p["default_long_pt"])
@@ -488,7 +565,7 @@ def decide(
         why = f"長寬比 {a:.3f} 與「{best.name}」（{best.height_pt / best.width_pt:.3f}）相差 {pct(rel)}，在量測誤差內，判為這個規格"
         if others:
             if out["scale_observable"]:
-                why += f"；同樣長寬比的還有 {'、'.join(others[:4])}，依字級或行距線索選 {best.name}"
+                why += f"；同樣長寬比的還有 {'、'.join(others[:4])}，依尺度線索（字的大小、邊界等）最像 {best.name}"
             else:
                 why += f"；同樣長寬比的還有 {'、'.join(others[:4])}，照片量不出實際大小，先用文件最常見的 {best.name}"
         out["member_share"] = float(best.confidence / max(top_fc, 1e-12))

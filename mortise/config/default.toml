@@ -76,6 +76,10 @@ size_photo_extra = [
   ["名片 橫", 255.12, 153.07, 0.5],         # 90 × 54 mm
   ["信用卡大小 橫", 242.65, 153.01, 0.3],    # 85.6 × 53.98 mm（ID-1；與 16:10 差 0.9%）
 ]
+# ---- 照片的紙張大小：長寬比相同的尺寸一律請使用者確認（創辦人 2026-12-05）；尺度線索只排預選（recognition/scale_cues.py）----
+size_use_scale_cues = true           # 量尺度線索（字的大小、字級格點、左邊界、打孔、EXIF 對焦距離、掃描 dpi）排預選（初始值；合成照片保留組的預選正確率見 docs/architecture/README.md）
+size_focus_apple = false             # 用 Apple MakerNote 的 FocusDistanceRange 當對焦距離（初始值：關閉；ExifTool 原始碼對這個標籤另記一個名稱，語意未確定，沒有真機照片驗證）
+size_keep_image_rel = 0.004          # 使用者選的尺寸和工作影像的長寬比相差在此比例內就不重新攤平（③不重跑）（初始值；√2 家族裡 A5、A6 與 √2 差 0.33%、0.34%）
 
 [recognize]                          # ③ 辨識
 line_gap_factor = 1.5                # 同一基線上兩字間距超過「字級 × 此值」就拆成兩行

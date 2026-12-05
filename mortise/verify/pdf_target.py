@@ -633,7 +633,7 @@ def verify(output: OutputFile, specs: list[PageSpec], elements: list[ElementList
                 continue
             reader = pdf.PageReader(pdoc, i)
             try:
-                image = reader.render(verify_dpi(p["render_dpi"], sp, spec))
+                image = reader.render(verify_dpi(p["render_dpi"], sp, spec, cfg))
                 got, width = read_lines(reader, i, cfg)
                 objects = read_objects(reader) if p["pdf_check_objects"] else []
                 tree = read_struct_tree(reader) if tagged else []
