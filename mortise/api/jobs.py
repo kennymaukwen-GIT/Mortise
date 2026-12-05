@@ -5,6 +5,7 @@
 - 進度：流水線每個階段開始、完成、沿用快取時發出事件，存在記憶體中供前端輪詢或串流。
 - 保留期限：預設 30 天後自動刪除（隱私：使用者檔案不長期保存，見架構文件風險 R7）。
 - 回饋資料庫：上傳時同意用於改善辨識的工作，其檔案、修正與評分另存到回饋根目錄，供評測、校準與調參使用。
+- 後加的輸出格式：工作建立之後還可以再加輸出格式（add_output），只跑⑥⑦，沿用①～⑤的產物、四角與所有修正（見 JobPipeline）。
 """
 
 from __future__ import annotations
@@ -19,10 +20,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from ..artifacts import Correction, Intent
+from ..artifacts import Correction, Intent, OutputFormat
 from ..config import Config
 from ..pipeline import Pipeline, PipelineError
-from ..pipeline.runner import STAGE_NAMES
+from ..pipeline.runner import STAGE_NAMES, _digest
 
 TOTAL_STAGES = 7
 
@@ -69,6 +70,167 @@ class _Cancelled(Exception):
 INTERRUPTED = "伺服器在處理這份檔案時中斷（例如重新啟動），請重新轉換。"
 
 
+# ---------------------------------------------------------------------- 後加的輸出格式
+
+_ADDED = "added_outputs.json"  # 工作目錄裡：建立工作之後才加的輸出格式 {"formats": [...], "errors": {格式: 白話原因}}
+
+
+def _read_added(job_dir: Path) -> dict[str, Any]:
+    try:
+        data = json.loads((Path(job_dir) / _ADDED).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"formats": [], "errors": {}}
+    formats = [f for f in data.get("formats", []) if f in _FORMAT_VALUES]
+    errors = {k: str(v) for k, v in (data.get("errors") or {}).items() if k in _FORMAT_VALUES}
+    return {"formats": formats, "errors": errors}
+
+
+def _write_added(job_dir: Path, data: dict[str, Any]) -> None:
+    from ..pipeline.store import atomic_write_text
+
+    atomic_write_text(Path(job_dir) / _ADDED, json.dumps(data, ensure_ascii=False, indent=1))
+
+
+_FORMAT_VALUES = {f.value for f in OutputFormat}
+
+
+def job_outputs(pipe: Pipeline) -> list[OutputFormat]:
+    """這份工作的所有輸出格式：上傳時選的（意圖裡的）在前，之後加的依加入順序在後，不重複。"""
+    intent = Intent.model_validate(pipe.state.get("intent") or {})
+    out = list(dict.fromkeys(intent.outputs))
+    for f in _read_added(pipe.dir)["formats"]:
+        fmt = OutputFormat(f)
+        if fmt not in out:
+            out.append(fmt)
+    return out
+
+
+# ③（辨識）同一時間只讓一份工作算。③量字型時用的字型庫（FreeType 的字型物件）整個行程共用一份，
+# FreeType 不能兩條執行緒同時用同一個字型物件：兩份照片同時跑到③，整個伺服器會當掉
+# （實測：預設 2 條工作執行緒、兩張照片同時上傳，約 6 秒後出現 malloc／free 記憶體錯誤或 Segmentation fault，3 次都當）。
+# 只鎖③，其他階段照樣可以同時跑。fontlib 的字型物件自己加鎖之後，這把鎖就可以拿掉。
+_RECOGNIZE_LOCK = threading.Lock()
+
+
+class JobPipeline(Pipeline):
+    """工作用的流水線：建立工作之後才加的輸出格式也一起輸出、一起驗證。
+
+    為什麼不把後加的格式寫進意圖：①的快取鍵含整個意圖（包括當時選的輸出格式），寫進去①就要重跑，
+    ①的產物一變，②到⑤也跟著重跑（照片要重新攤平、重新辨識，四角與修正雖然保留，但白白多跑好幾十秒）。
+    所以後加的格式另記在工作目錄的 added_outputs.json，①～⑤的快取鍵不變。
+    這裡做兩件事：
+      1. 完整重跑（例如使用者又送了修正）時：⑦開始前補跑後加格式的⑥（快取鍵與流水線本身的⑥相同的算法），
+         ⑦一次驗證全部格式（快取鍵多加後加格式的產物雜湊）。
+      2. run_outputs()：工作已完成時只跑⑥⑦（新格式的⑥＋全部格式的⑦），不經過 run()——run() 會把驗證迴圈從第 0 輪重來，
+         上一次驗證採用過的修正單會被拿掉，⑤就得重跑。
+    後加的格式輸出失敗（例如這台機器做不出這種檔）只記下原因、從清單拿掉，不讓整份工作失敗（原本的成果仍然有效）。
+    ⑤的「同源同格式」判斷（target_mode）用的是上傳時選的格式；後加的格式沿用同一份⑤的成品文件。
+    另外：③（辨識）真的要算的時候先拿 _RECOGNIZE_LOCK，同一時間只有一份工作在算③（原因見 _RECOGNIZE_LOCK）。"""
+
+    _round_no = 0
+
+    def _run_once(self, round_no: int, final: bool = False):
+        self._round_no = round_no
+        return super()._run_once(round_no, final)
+
+    def _cached(self, stage, name, cls, key, fn, page=None):
+        if stage == 3:  # 只包住「真的要算」的那一步：③沿用快取時不必排隊
+            compute = fn
+
+            def fn():
+                with _RECOGNIZE_LOCK:
+                    return compute()
+
+        extra = self._extra_formats() if stage == 7 else []
+        if not extra:
+            return super()._cached(stage, name, cls, key, fn, page)
+        outputs = self._export(extra)
+        done = [o for o in outputs if o.format in extra]
+        if not done:  # 後加的格式都輸出失敗：照原本的⑦
+            return super()._cached(stage, name, cls, key, fn, page)
+        key_all = _digest(key, [o.format.value for o in done], [self.store.hash_of(f"s6/{o.format.value}") for o in done])
+        return super()._cached(stage, name, cls, key_all, lambda: self._verify(outputs), page)
+
+    def _extra_formats(self) -> list[OutputFormat]:
+        intent = Intent.model_validate(self.state.get("intent") or {})
+        return [f for f in job_outputs(self) if f not in intent.outputs]
+
+    def _export(self, extra: list[OutputFormat]):
+        """上傳時選的格式（剛由流水線輸出好的⑥產物）＋後加格式的⑥（有快取就沿用）。"""
+        from ..artifacts import OutputFile, StyledDoc
+        from ..stages import s6_export
+
+        intent = Intent.model_validate(self.state.get("intent") or {})
+        outputs = [self.store.load(f"s6/{f.value}", OutputFile) for f in intent.outputs]
+        styled = self.store.load("s5/styled_doc", StyledDoc)
+        h5 = self.store.hash_of("s5/styled_doc")
+        base = Path(self.state["filename"]).stem
+        c6 = self._for_stage(6)
+        for fmt in extra:
+            c6f = [c for c in c6 if c.field.startswith(fmt.value + ".")]
+            k6 = _digest(s6_export.VERSION, self.cfg.key("export"), h5, fmt.value, [c.model_dump(mode="json") for c in c6f])  # 與流水線的⑥同一個算法
+            try:
+                out, _ = super()._cached(6, f"s6/{fmt.value}", OutputFile, k6, lambda: s6_export.run(styled, fmt, base, self.cfg, self.store, c6f))
+            except Exception as e:  # noqa: BLE001 —— 後加的格式做不出來：記下原因，不影響原本的成果
+                _drop_added(self.dir, fmt, _export_error(fmt, e))
+                continue
+            outputs.append(out)
+        return outputs
+
+    def _verify(self, outputs):
+        from ..artifacts import ElementList, Layout, PageSpec, SourceDoc, StyledDoc
+        from ..stages import s7_verify
+
+        doc = self.store.load("s1/source_doc", SourceDoc)
+        tags = [f"page-{ref.page_index + 1:03d}" for ref in doc.pages]
+        specs = [self.store.load(f"s2/{t}", PageSpec) for t in tags]
+        elements = [self.store.load(f"s3/{t}", ElementList) for t in tags]
+        layout = self.store.load("s4/layout", Layout)
+        styled = self.store.load("s5/styled_doc", StyledDoc)
+        return s7_verify.run(doc, specs, elements, layout, styled, outputs, self.cfg, self.store, self._round_no)
+
+    # ---------- 只跑⑥⑦ ----------
+    def outputs_ready(self) -> bool:
+        """上一次執行已完成、①～⑦的產物都在：可以只跑⑥⑦。"""
+        if self.state.get("status") != "done" or not self.store.has("s1/source_doc") or not self.store.has("s5/styled_doc"):
+            return False
+        intent = Intent.model_validate(self.state.get("intent") or {})
+        return all(self.store.has(f"s6/{f.value}") for f in intent.outputs) and self.store.has("s7/fidelity_report") and self.store.has("s4/layout")
+
+    def run_outputs(self):
+        """只跑⑥⑦：用目前的①～⑤產物輸出後加的格式，再驗證全部格式（驗證迴圈不重來，沿用上一次的輪次）。
+        ⑦的快取鍵與流水線本身的⑦同一個算法（上游產物雜湊＋輪次），沒有新格式要做時直接沿用。"""
+        from ..artifacts import FidelityReport, OutputFile, SourceDoc
+        from ..stages import s7_verify
+
+        rounds = self.state.get("rounds") or []
+        self._round_no = int(rounds[-1].get("round", 0)) if rounds else 0
+        intent = Intent.model_validate(self.state.get("intent") or {})
+        doc = self.store.load("s1/source_doc", SourceDoc)
+        tags = [f"page-{ref.page_index + 1:03d}" for ref in doc.pages]
+        k7 = _digest(s7_verify.VERSION, self.cfg.key("verify", "recognize"), [self.store.hash_of(f"s2/{t}") for t in tags],
+                     [self.store.hash_of(f"s3/{t}") for t in tags], self.store.hash_of("s4/layout"), self.store.hash_of("s5/styled_doc"),
+                     [self.store.hash_of(f"s6/{f.value}") for f in intent.outputs], self._round_no)
+        originals = [self.store.load(f"s6/{f.value}", OutputFile) for f in intent.outputs]
+        report, _ = self._cached(7, "s7/fidelity_report", FidelityReport, k7, lambda: self._verify(originals))
+        return report
+
+
+def _export_error(fmt: OutputFormat, e: Exception) -> str:
+    from ..stages import s6_export
+
+    if isinstance(e, s6_export.ExportNotImplemented):
+        return str(e)
+    return f"輸出 {fmt.value} 時發生錯誤：{e}"
+
+
+def _drop_added(job_dir: Path, fmt: OutputFormat, reason: str) -> None:
+    data = _read_added(job_dir)
+    data["formats"] = [f for f in data["formats"] if f != fmt.value]
+    data["errors"][fmt.value] = reason
+    _write_added(job_dir, data)
+
+
 class JobManager:
     def __init__(self, root: Path, workers: int = 2, retention_days: float = 30.0, cfg: Optional[Config] = None, feedback_root: Optional[Path] = None):
         self.root = Path(root)
@@ -98,7 +260,7 @@ class JobManager:
     def pipeline(self, job_id: str) -> Pipeline:
         if not self.exists(job_id):
             raise KeyError(job_id)
-        return Pipeline(self.root / job_id, cfg=self.cfg)
+        return JobPipeline(self.root / job_id, cfg=self.cfg)
 
     def status(self, job_id: str) -> dict[str, Any]:
         pipe = self.pipeline(job_id)
@@ -121,6 +283,9 @@ class JobManager:
             "intent": state.get("intent"),
             "created_at": state.get("created_at"),
             "allow_training": state.get("allow_training", False),
+            # 所有輸出格式（上傳時選的＋之後加的）；後加的格式輸出失敗時，原因在 output_errors（格式 → 白話原因）
+            "outputs": [f.value for f in job_outputs(pipe)],
+            "output_errors": _read_added(pipe.dir)["errors"],
         }
 
     def events_since(self, job_id: str, index: int) -> list[dict[str, Any]]:
@@ -133,14 +298,28 @@ class JobManager:
         return prog.run_start if prog else 0
 
     # ---------- 執行 ----------
-    def submit(self, job_id: str) -> None:
+    def submit(self, job_id: str, outputs_only: bool = False) -> None:
         with self.lock:
             prog = self.progress.setdefault(job_id, Progress())
             prog.status = "queued"
             prog.error = None
             prog.stage, prog.page, prog.peak = 0, None, 0.0
             prog.run_start = len(prog.events)
-        self.pool.submit(self._run, job_id)
+        self.pool.submit(self._run, job_id, outputs_only)
+
+    def add_output(self, job_id: str, fmt: OutputFormat) -> bool:
+        """給工作加一種輸出格式：只跑⑥⑦，沿用①～⑤的產物（四角與所有修正都保留）。
+        工作還在跑時，排在這一次執行之後。這個格式已經有了（上傳時選的、或之前加過的）就不做任何事，回傳 False。"""
+        pipe = self.pipeline(job_id)
+        with self.lock:
+            if fmt in job_outputs(pipe):
+                return False
+            data = _read_added(pipe.dir)
+            data["formats"].append(fmt.value)
+            data["errors"].pop(fmt.value, None)  # 之前加過但失敗：重新試
+            _write_added(pipe.dir, data)
+        self.submit(job_id, outputs_only=True)
+        return True
 
     def add_corrections(self, job_id: str, corrections: list[Correction]) -> None:
         pipe = self.pipeline(job_id)
@@ -148,10 +327,10 @@ class JobManager:
         pipe.add_corrections(corrections)
         self.submit(job_id)
 
-    def _run(self, job_id: str) -> None:
+    def _run(self, job_id: str, outputs_only: bool = False) -> None:
         with self.lock:
             if job_id in self.running:  # 同一份工作不同時跑兩次：跑完再跑一次
-                self.pool.submit(self._run_later, job_id)
+                self.pool.submit(self._run_later, job_id, outputs_only)
                 return
             if job_id in self.deleting or not (self.root / job_id / "job.json").exists():  # 排隊時就被刪除了
                 self.progress.pop(job_id, None)
@@ -184,10 +363,13 @@ class JobManager:
             prog.events.append({**e, "t": round(time.time(), 3), "progress": round(prog.fraction(), 3)})
 
         try:
-            pipe = Pipeline(self.root / job_id, cfg=self.cfg, on_event=on_event)
+            pipe = JobPipeline(self.root / job_id, cfg=self.cfg, on_event=on_event)
             holder["pipe"] = pipe
             count_pages()
-            pipe.run()
+            if outputs_only and pipe.outputs_ready():
+                pipe.run_outputs()  # 加輸出格式：只跑⑥⑦（工作沒完成、或產物不齊時改成完整重跑，①～⑤有快取的照樣沿用）
+            else:
+                pipe.run()
             prog.status = "done"
         except PipelineError as e:
             prog.status, prog.error = "failed", str(e)
@@ -204,10 +386,10 @@ class JobManager:
             if remove:
                 self._remove(job_id)
 
-    def _run_later(self, job_id: str) -> None:
+    def _run_later(self, job_id: str, outputs_only: bool = False) -> None:
         while job_id in self.running:
             time.sleep(0.2)
-        self._run(job_id)
+        self._run(job_id, outputs_only)
 
     # ---------- 回饋 ----------
     def save_feedback(self, job_id: str, feedback: dict[str, Any]) -> Path:

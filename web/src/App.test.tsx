@@ -112,6 +112,98 @@ describe("App", () => {
     expect(localStorage.getItem("mortise.allowTraining")).toBe("true");
   });
 
+  it("adds a format to the job on screen instead of uploading again, and lists every download", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const base = mockServer();
+    const calls: { method: string; url: string; body?: string }[] = [];
+    let outputs = ["pdf"];
+    const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "Content-Type": "application/json" } });
+    const job = () => ({
+      job_id: "j1", filename: "scan.jpg", status: "done", progress: 1, stage: null, stage_name: null, page: null, pages: 1, error: null,
+      rounds: [], corrections: 1, intent: { outputs: ["pdf"], known_size: null, target_size: null }, created_at: 0, allow_training: false, outputs,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        calls.push({ method, url, body: typeof init?.body === "string" ? init.body : undefined });
+        if (url.endsWith("/api/jobs/j1") && method === "GET") return json(job());
+        if (url.endsWith("/api/jobs/j1/outputs") && method === "POST") {
+          outputs = [...outputs, JSON.parse(String(init?.body)).format];
+          return json(job());
+        }
+        if (url.endsWith("/api/jobs/j1/pages")) return json([{ page: 1, width_pt: 595, height_pt: 842, images: { original: "", result: "", overlay: "" }, elements: "" }]);
+        if (url.endsWith("/api/jobs/j1/report")) return json({ overall_score: 0.9, notes: [], outputs: outputs.map((format) => ({ format, vector_count: 3 })) });
+        return base(input);
+      }),
+    );
+    window.history.replaceState(null, "", "/?job=j1");
+    const user = userEvent.setup();
+    try {
+      render(<App />);
+      expect(await screen.findByTestId("download-pdf")).toHaveTextContent("Download");
+      const fmt = screen.getByRole("combobox", { name: "Output format" });
+      await vi.waitFor(() => expect(within(fmt).getByRole("option", { name: "Editable PDF (.pdf)" })).toBeInTheDocument());
+      // The formats list of this test has no Word: offer it like the server would.
+      fireEvent.change(fmt, { target: { value: "svg" } });
+      expect(await screen.findByTestId("add-format-hint")).toHaveTextContent("the same job gets a SVG file");
+      await user.click(screen.getByRole("button", { name: /CONVERT/ }));
+      await vi.waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/jobs/j1/outputs"))).toBe(true));
+      expect(calls.find((c) => c.url.endsWith("/outputs"))?.body).toBe(JSON.stringify({ format: "svg" }));
+      expect(calls.some((c) => c.method === "POST" && /\/api\/jobs$/.test(c.url))).toBe(false); // nothing uploaded again
+      // Both formats can be downloaded; the new one is shown first.
+      expect(await screen.findByTestId("download-svg")).toHaveTextContent("Download SVG");
+      expect(screen.getByTestId("download-svg")).toHaveAttribute("href", "/api/jobs/j1/download/svg");
+      expect(screen.getByTestId("download-pdf")).toHaveTextContent("Download Editable PDF");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("shows a QR code to open the app on a phone", async () => {
+    const base = mockServer();
+    const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "Content-Type": "application/json" } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/api/lan"))
+          return json({ lan: true, urls: ["http://192.168.1.20:8000/"], url: "http://192.168.1.20:8000/", qr: { size: 2, rows: ["10", "01"] }, command: "python -m mortise serve --lan" });
+        return base(input);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Account" }));
+    const qr = await screen.findByRole("img", { name: "QR code for http://192.168.1.20:8000/" });
+    expect(qr.querySelector("path")?.getAttribute("d")).toBe("M4 4h1v1h-1zM5 5h1v1h-1z");
+    expect(screen.getByTestId("phone-url")).toHaveTextContent("http://192.168.1.20:8000/");
+  });
+
+  it("explains how to open the app on a phone when it is not shared on the Wi-Fi", async () => {
+    const base = mockServer();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).endsWith("/api/lan")
+          ? new Response(JSON.stringify({ lan: false, urls: [], url: null, qr: null, command: "python -m mortise serve --lan" }), { status: 200, headers: { "Content-Type": "application/json" } })
+          : base(input),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Account" }));
+    const sec = await screen.findByTestId("phone-open");
+    await vi.waitFor(() => expect(sec).toHaveTextContent("python -m mortise serve --lan"));
+    expect(screen.queryByTestId("phone-qr")).not.toBeInTheDocument();
+  });
+
   it("keeps download items disabled until a job is done", async () => {
     const user = userEvent.setup();
     render(<App />);

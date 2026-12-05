@@ -4,6 +4,7 @@ import type { MessageKey } from "../i18n/dict";
 import type { JobError } from "../lib/errors";
 import type { LocalDoc } from "../lib/localDoc";
 import type { Orientation } from "../lib/units";
+import type { JobSpec } from "./derive";
 
 export type Phase = "empty" | "opening" | "loaded" | "uploading" | "converting" | "done" | "failed";
 export type View = "original" | "result" | "compare" | "overlay";
@@ -37,6 +38,8 @@ export interface Progress {
   finishing: boolean;
   /** A correction re-run the user chose not to watch: the previous result stays on screen until it ends. */
   background: boolean;
+  /** Output format being added to the same job (only export and verify run; nothing is uploaded again). */
+  adding: string | null;
 }
 
 export type FrameMessage = { key: MessageKey; vars?: Record<string, string | number> } | { text: string };
@@ -52,6 +55,10 @@ export interface State {
   jobFormat: string | null;
   /** True when the current job asked for a known original size (so we do not show the detected size). */
   jobHadOriginSize: boolean;
+  /** Original and output size the job was made with (to tell "only the format changed" from a real change). */
+  jobSpec: JobSpec | null;
+  /** Output formats of the job that have a file to download (from the report). */
+  jobOutputs: string[];
   jobError: JobError | null;
   progress: Progress;
   pages: PageInfo[] | null;
@@ -79,7 +86,7 @@ export const initialSettings: Settings = {
   targetH: "",
 };
 
-const noProgress: Progress = { fraction: 0, stage: null, page: null, pages: null, maxStage: null, upload: null, rerun: false, finishing: false, background: false };
+const noProgress: Progress = { fraction: 0, stage: null, page: null, pages: null, maxStage: null, upload: null, rerun: false, finishing: false, background: false, adding: null };
 
 export const initialState: State = {
   phase: "empty",
@@ -90,6 +97,8 @@ export const initialState: State = {
   jobFilename: null,
   jobFormat: null,
   jobHadOriginSize: false,
+  jobSpec: null,
+  jobOutputs: [],
   jobError: null,
   progress: noProgress,
   pages: null,
@@ -113,11 +122,13 @@ export type Action =
   | { type: "SET_VIEW"; view: View }
   | { type: "SET_EDIT"; on: boolean }
   | { type: "SETTINGS"; patch: Partial<Settings> }
-  | { type: "UPLOAD_START"; format: string; hadOriginSize: boolean }
+  | { type: "UPLOAD_START"; format: string; hadOriginSize: boolean; spec?: JobSpec | null }
+  | { type: "ADD_FORMAT_START"; format: string }
+  | { type: "ADD_FORMAT_CANCEL" }
   | { type: "UPLOAD_PROGRESS"; fraction: number }
   | { type: "JOB_CREATED"; status: JobStatus }
   | { type: "JOB_EVENT"; event: JobEvent }
-  | { type: "JOB_DONE"; pages: PageInfo[]; score: number | null; notes?: string[]; noGraphics?: boolean }
+  | { type: "JOB_DONE"; pages: PageInfo[]; score: number | null; notes?: string[]; noGraphics?: boolean; outputs?: string[]; format?: string | null }
   | { type: "JOB_FAILED"; error: JobError }
   | { type: "CANCELLED" }
   | { type: "RERUN_START" }
@@ -126,7 +137,7 @@ export type Action =
   | { type: "JOB_RECHECK" }
   | { type: "CONVERT_AGAIN" }
   | { type: "OPEN_JOB_START"; jobId: string; filename: string; format: string }
-  | { type: "JOB_META"; hadOriginSize: boolean; settings?: Partial<Settings>; filename?: string | null; format?: string | null }
+  | { type: "JOB_META"; hadOriginSize: boolean; settings?: Partial<Settings>; filename?: string | null; format?: string | null; spec?: JobSpec | null }
   | { type: "FORMATS_AVAILABLE"; formats: string[] }
   | { type: "RESET" };
 
@@ -187,12 +198,26 @@ export function reducer(s: State, a: Action): State {
         jobFormat: a.format,
         jobFilename: s.file?.name ?? null,
         jobHadOriginSize: a.hadOriginSize,
+        jobSpec: a.spec ?? null,
+        jobOutputs: [],
         pages: null,
         score: null,
         editMode: false,
         frameError: null,
         progress: { ...noProgress, upload: 0 },
       };
+    case "ADD_FORMAT_START":
+      // Same job, one more format: like a correction re-run (Cancel only hides the progress), but nothing before export runs.
+      return {
+        ...s,
+        phase: "converting",
+        editMode: false,
+        frameError: null,
+        jobError: null,
+        progress: { ...noProgress, rerun: true, adding: a.format, pages: s.pages?.length ?? null },
+      };
+    case "ADD_FORMAT_CANCEL":
+      return { ...s, phase: s.pages && s.jobId ? "done" : s.doc ? "loaded" : s.phase, progress: noProgress };
     case "UPLOAD_PROGRESS":
       return s.phase === "uploading" ? { ...s, progress: { ...s.progress, upload: a.fraction } } : s;
     case "JOB_CREATED":
@@ -233,15 +258,17 @@ export function reducer(s: State, a: Action): State {
         score: a.score,
         reportNotes: a.notes ?? [],
         noGraphics: !!a.noGraphics,
-        progress: { ...s.progress, fraction: 1, upload: null, finishing: false, background: false },
+        jobOutputs: a.outputs ?? s.jobOutputs,
+        jobFormat: a.format ?? s.jobFormat,
+        progress: { ...s.progress, fraction: 1, upload: null, finishing: false, background: false, adding: null },
         pageIndex: clampPage(s.pageIndex, a.pages.length),
-        view: s.progress.rerun ? s.view : "result",
+        view: s.progress.rerun && !s.progress.adding ? s.view : "result",
         editMode: s.progress.rerun ? s.editMode : false,
         resultVersion: s.resultVersion + 1,
         jobError: null,
       };
     case "JOB_FAILED":
-      return { ...s, phase: "failed", jobError: a.error, editMode: false, progress: { ...s.progress, upload: null, finishing: false, background: false } };
+      return { ...s, phase: "failed", jobError: a.error, editMode: false, progress: { ...s.progress, upload: null, finishing: false, background: false, adding: null } };
     case "CANCELLED":
       return { ...s, phase: s.doc ? "loaded" : "empty", jobId: null, jobError: null, progress: noProgress, pages: null, score: null, editMode: false, view: "original" };
     case "RERUN_START":
@@ -251,7 +278,7 @@ export function reducer(s: State, a: Action): State {
       return s.phase === "converting" && s.progress.rerun && s.pages ? { ...s, phase: "done", progress: { ...s.progress, background: true } } : s;
     case "JOB_RECHECK":
       // Ask the server about the same job again (after a network failure), keeping the file and settings.
-      return { ...s, phase: "converting", jobError: null, progress: { ...noProgress, rerun: s.progress.rerun, pages: s.progress.pages } };
+      return { ...s, phase: "converting", jobError: null, progress: { ...noProgress, rerun: s.progress.rerun, adding: s.progress.adding, pages: s.progress.pages } };
     case "JOB_GONE":
       // The job disappeared from the server (deleted elsewhere or expired) while it was on screen.
       return {
@@ -285,6 +312,7 @@ export function reducer(s: State, a: Action): State {
         jobHadOriginSize: a.hadOriginSize,
         jobFilename: a.filename || s.jobFilename,
         jobFormat: a.format || s.jobFormat,
+        jobSpec: a.spec !== undefined ? a.spec : s.jobSpec,
         settings: a.settings ? { ...s.settings, ...a.settings } : s.settings,
       };
     case "FORMATS_AVAILABLE": {

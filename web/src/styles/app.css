@@ -2207,6 +2207,68 @@ input.field__input.field__input--light {
   color: #d6d8db;
 }
 
+/* ------------------------------------------------------------------ phones: camera, extra formats, open on a phone */
+
+.empty__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+/* "Take a photo" only where there is a camera to point: touch screens without a mouse. */
+.empty__camera {
+  display: none;
+}
+@media (hover: none) and (pointer: coarse) {
+  .empty__camera {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+}
+.card-hint {
+  margin-top: 10px;
+  color: var(--c-muted-light);
+  font-size: var(--fs-small);
+}
+.progress-panel__note {
+  max-width: 440px;
+  color: var(--c-muted-dark);
+  font-size: 14px;
+}
+.acct-phone {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.acct-phone__qr {
+  flex: none;
+  width: 132px;
+  height: 132px;
+  border-radius: 6px;
+}
+.acct-phone__text {
+  min-width: 0;
+}
+.acct-phone__url,
+.acct-phone__cmd {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  color: #d6d8db;
+}
+.acct-phone__cmd {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  user-select: all;
+}
+.acct-phone__trust {
+  margin-top: 8px;
+}
+
 /* ------------------------------------------------------------------ narrower screens */
 
 /* 900–1099 px: keep frame and card side by side (a narrower card), so CONVERT stays on the first screen. */

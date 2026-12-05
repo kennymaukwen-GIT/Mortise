@@ -87,3 +87,9 @@ export const LIBREOFFICE_PREVIEW = new Set(["pptx"]);
 export function shortFormatLabel(label: string): string {
   return label.replace(/\s*[（(][^（()）]*[)）]\s*$/, "").trim() || label;
 }
+
+/** Short name of a format for buttons and messages: the server's label when known, else the built-in one. */
+export function formatName(format: string, formats: FormatInfo[] | null | undefined, lang: "en" | "zh-Hant"): string {
+  const f = formats?.find((x) => x.format === format);
+  return f ? shortFormatLabel(formatLabel(f, lang)) : FORMAT_SHORT[format] ?? format;
+}

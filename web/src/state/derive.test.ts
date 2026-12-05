@@ -1,8 +1,8 @@
 import type { PageSizePreset } from "../api/types";
 import { FALLBACK_PAGE_SIZES } from "../lib/catalog";
 import type { LocalDoc } from "../lib/localDoc";
-import { detectedSizeMm, effectiveOrientation, pageGeometry, resolveOrigin, resolveTarget, settingsFromIntent, sourceOrientation } from "./derive";
-import { initialSettings, type Settings } from "./store";
+import { canAddFormat, detectedSizeMm, effectiveOrientation, pageGeometry, resolveOrigin, resolveTarget, sameSpec, settingsFromIntent, sourceOrientation, specFromIntent, specOf } from "./derive";
+import { initialSettings, initialState, type Settings, type State } from "./store";
 
 const presets: PageSizePreset[] = FALLBACK_PAGE_SIZES;
 const s = (patch: Partial<Settings>): Settings => ({ ...initialSettings, ...patch });
@@ -80,5 +80,46 @@ describe("geometry", () => {
     const d = detectedSizeMm({ page: 1, width_pt: 595.28, height_pt: 841.89, images: { original: "", result: "", overlay: "" }, elements: "" });
     expect(d!.w).toBeCloseTo(210, 0);
     expect(d!.h).toBeCloseTo(297, 0);
+  });
+});
+
+describe("adding a format to the same job", () => {
+  const file = new File(["%PDF-1.7"], "a.pdf", { type: "application/pdf" });
+  const base = (patch: Partial<State> = {}): State => ({
+    ...initialState,
+    phase: "done",
+    file,
+    doc: doc(595, 842),
+    jobId: "j1",
+    jobFormat: "pdf",
+    jobOutputs: ["pdf"],
+    jobSpec: { origin: null, target: null },
+    ...patch,
+  });
+
+  it("describes a job by its original and output sizes, in mm", () => {
+    expect(specOf(s({}), presets, "portrait")).toEqual({ origin: null, target: null });
+    expect(specOf(s({ originW: "210", originH: "297" }), presets, "portrait")).toEqual({ origin: [210, 297], target: null });
+    expect(specOf(s({ sizeMode: "preset", presetId: "A4" }), presets, "landscape")).toEqual({ origin: null, target: [297, 210] });
+    expect(specOf(s({ originW: "210", originH: "" }), presets, "portrait")).toBeNull(); // half-typed: not a spec
+    expect(specFromIntent({ known_size: { width: 8.5, height: 11, unit: "in" }, target_size: null })).toEqual({ origin: [215.9, 279.4], target: null });
+    expect(specFromIntent(null)).toEqual({ origin: null, target: null });
+    expect(sameSpec({ origin: [210, 297], target: null }, { origin: [210.01, 296.99], target: null })).toBe(true);
+    expect(sameSpec({ origin: [210, 297], target: null }, { origin: null, target: null })).toBe(false);
+  });
+
+  it("is allowed when only the format changed", () => {
+    expect(canAddFormat(base({ settings: { ...initialSettings, format: "docx_fixed" } }), presets)).toBe(true);
+    expect(canAddFormat(base({ phase: "loaded", settings: { ...initialSettings, format: "docx_fixed" } }), presets)).toBe(true); // after "Convert again"
+  });
+
+  it("is not allowed when a size changed, without a job, or while working", () => {
+    const fmt = { ...initialSettings, format: "docx_fixed" };
+    expect(canAddFormat(base({ settings: { ...fmt, originW: "210", originH: "297" } }), presets)).toBe(false);
+    expect(canAddFormat(base({ settings: { ...fmt, sizeMode: "preset", presetId: "A4" } }), presets)).toBe(false);
+    expect(canAddFormat(base({ jobId: null, settings: fmt }), presets)).toBe(false);
+    expect(canAddFormat(base({ jobSpec: null, settings: fmt }), presets)).toBe(false);
+    expect(canAddFormat(base({ phase: "converting", settings: fmt }), presets)).toBe(false);
+    expect(canAddFormat(base({ phase: "failed", settings: fmt }), presets)).toBe(false);
   });
 });

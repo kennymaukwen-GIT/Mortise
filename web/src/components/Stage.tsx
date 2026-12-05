@@ -2,9 +2,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch } from "react";
 import * as api from "../api/client";
 import { ApiError } from "../api/client";
-import type { CorrectionIn, PageElements, PageGeometry, PageInfo } from "../api/types";
+import type { CorrectionIn, FormatInfo, PageElements, PageGeometry, PageInfo } from "../api/types";
 import { useI18n } from "../i18n/I18n";
-import { LIBREOFFICE_PREVIEW, targetApp } from "../lib/catalog";
+import { formatName, LIBREOFFICE_PREVIEW, targetApp } from "../lib/catalog";
 import { hasCjk } from "../lib/errors";
 import type { LocalDoc } from "../lib/localDoc";
 import { loadServerImage, renderKind } from "../lib/serverImages";
@@ -16,7 +16,7 @@ import type { FeedbackState } from "../state/useFeedback";
 import { pageCount, type Action, type FrameMessage, type State, type View } from "../state/store";
 import { EditDialog, EditLayer } from "./EditLayer";
 import { PageReportDialog } from "./Feedback";
-import { Alert, ChevronLeft, ChevronRight, Close, Corners, Grid, Info, More, Pencil, Upload } from "./Icons";
+import { Alert, Camera, ChevronLeft, ChevronRight, Close, Corners, Grid, Info, More, Pencil, Upload } from "./Icons";
 import { onMenuKeyDown, PopoverPanel, usePopoverDismiss } from "./Popover";
 import { QuadEditor, reasonKey } from "./QuadEditor";
 import { preload, SmartImg } from "./SmartImg";
@@ -29,6 +29,10 @@ export interface StageProps {
   /** LibreOffice is installed on the server (GET /api/health verify_engine). */
   serverHasLibreOffice: boolean;
   onPickFile: () => void;
+  /** Open the phone's camera (the button only shows on touch screens). */
+  onTakePhoto?: () => void;
+  /** Output formats from the server (names in the progress panel). */
+  formats?: FormatInfo[] | null;
   onDropFile: (f: File) => void;
   onCancel: () => void;
   onRetry: () => void;
@@ -238,11 +242,12 @@ function Thumb({ state, index, active, onClick }: { state: State; index: number;
 /* ------------------------------------------------------------------ progress */
 
 /** Only changes when the step (or page) changes, so screen readers are not told every percent. */
-function useStepAnnouncement(state: State): string {
-  const { t } = useI18n();
+function useStepAnnouncement(state: State, formats?: FormatInfo[] | null): string {
+  const { t, lang } = useI18n();
   const p = state.progress;
   if (state.phase === "uploading") return t("progress.uploadingShort");
   if (p.finishing) return t("progress.finishing");
+  if (p.adding && !p.stage) return t("progress.adding", { format: formatName(p.adding, formats, lang) });
   if (p.rerun) return t("progress.rerun");
   if (!p.stage) return t("progress.queued");
   const name = t(`stage.${p.stage}` as "stage.1");
@@ -263,7 +268,7 @@ export function canAdjustPage(page: PageInfo | undefined, filename: string | nul
   return /\.(png|jpe?g)$/i.test(filename ?? "");
 }
 
-export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile, onDropFile, onCancel, onRetry, onCorrect, onJobMissing, feedback }: StageProps) {
+export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile, onTakePhoto, formats, onDropFile, onCancel, onRetry, onCorrect, onJobMissing, feedback }: StageProps) {
   const { t, lang } = useI18n();
   const [dragOver, setDragOver] = useState(false);
   const dragDepth = useRef(0);
@@ -273,7 +278,7 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
   const [selected, setSelected] = useState<string | null>(null);
   const [layer, setLayer] = useState<{ key: string; info: LayerInfo } | null>(null);
   const frameMsg = useFrameMessage(state.frameError);
-  const announcement = useStepAnnouncement(state);
+  const announcement = useStepAnnouncement(state, formats);
   const editReturnFocus = useRef<HTMLElement | null>(null);
   // "Adjust the page" (drag the paper's corners): the 1-based page being adjusted, or null.
   const [adjust, setAdjust] = useState<number | null>(null);
@@ -598,9 +603,16 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
           <Upload size={44} className="empty__icon" />
           <p className="empty__title">{t("empty.title")}</p>
           <p className="empty__or">{t("empty.or")}</p>
-          <button type="button" className="btn btn--light" onClick={onPickFile}>
-            {t("empty.choose")}
-          </button>
+          <div className="empty__buttons">
+            {onTakePhoto && (
+              <button type="button" className="btn btn--light empty__camera" onClick={onTakePhoto} data-testid="take-photo">
+                <Camera size={18} /> {t("empty.takePhoto")}
+              </button>
+            )}
+            <button type="button" className="btn btn--light" onClick={onPickFile}>
+              {t("empty.choose")}
+            </button>
+          </div>
           <p className="empty__hint">{t("empty.hint", { mb: maxMb })}</p>
           {frameMsg && (
             <p className="empty__error" role="alert">
@@ -869,9 +881,16 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
                 : prog.finishing
                   ? t("progress.finishing")
                   : prog.rerun && !prog.stage
-                    ? t("progress.rerun")
+                    ? prog.adding
+                      ? announcement
+                      : t("progress.rerun")
                     : announcement}
             </p>
+            {prog.adding && (
+              <p className="progress-panel__note" data-testid="progress-adding">
+                {t("progress.adding", { format: formatName(prog.adding, formats, lang) })} {t("progress.addingNote")}
+              </p>
+            )}
             <div className="progress-bar" role="progressbar" aria-label={t("progress.converting")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
               <span style={{ width: `${pct}%` }} />
             </div>

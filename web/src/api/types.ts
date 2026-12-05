@@ -68,6 +68,21 @@ export interface JobStatus {
   intent: IntentJson | null;
   created_at: number | null;
   allow_training: boolean;
+  /** Every output format of the job: the ones chosen at upload, then the ones added later (POST /outputs). */
+  outputs?: OutputFormatId[];
+  /** Added formats that could not be made → plain reason (Traditional Chinese). */
+  output_errors?: Record<string, string>;
+}
+
+/** GET /api/lan: the address phones on the same Wi-Fi can open (only when started with `python -m mortise serve --lan`). */
+export interface LanInfo {
+  lan: boolean;
+  urls: string[];
+  url: string | null;
+  /** QR code of `url`: one string per row, "1" = dark module (no quiet zone). */
+  qr: { size: number; rows: string[] } | null;
+  /** What to run on the computer to open Mortise to phones. */
+  command: string;
 }
 
 /** One Server-Sent Event from /api/jobs/{id}/events. */

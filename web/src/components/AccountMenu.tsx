@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { getEngine } from "../api/client";
-import type { EngineInfo } from "../api/types";
+import { getEngine, getLan } from "../api/client";
+import type { EngineInfo, LanInfo } from "../api/types";
 import type { Lang } from "../i18n/dict";
 import { useI18n } from "../i18n/I18n";
 import { shortName } from "../lib/files";
 import type { RecentJob } from "../lib/storage";
 import { FORMAT_SHORT } from "../lib/catalog";
+import { qrPath } from "../lib/qr";
 import { User } from "./Icons";
 import { PopoverPanel, usePopoverDismiss } from "./Popover";
 
@@ -76,6 +77,52 @@ function EngineAbout({ engine, failed }: { engine: EngineInfo | null; failed: bo
   );
 }
 
+const LAN_COMMAND = "python -m mortise serve --lan";
+
+/** "Open on your phone": a QR code of this computer's address on the Wi-Fi (GET /api/lan), or how to turn that on. */
+function PhoneOpen({ lan, failed }: { lan: LanInfo | null; failed: boolean }) {
+  const { t } = useI18n();
+  const qr = lan?.lan && lan.url && lan.qr ? lan.qr : null;
+  const quiet = 4;
+  return (
+    <section className="acct-section" aria-labelledby="acct-phone" data-testid="phone-open">
+      <h2 className="acct-heading" id="acct-phone">
+        {t("account.phone")}
+      </h2>
+      {!lan && !failed ? (
+        <p className="acct-muted">{t("account.engineLoading")}</p>
+      ) : qr && lan?.url ? (
+        <div className="acct-phone">
+          <svg
+            className="acct-phone__qr"
+            viewBox={`0 0 ${qr.size + 2 * quiet} ${qr.size + 2 * quiet}`}
+            role="img"
+            aria-label={t("account.phoneQr", { url: lan.url })}
+            shapeRendering="crispEdges"
+            data-testid="phone-qr"
+          >
+            <rect width="100%" height="100%" fill="#fff" />
+            <path d={qrPath(qr.rows, quiet)} fill="#000" />
+          </svg>
+          <div className="acct-phone__text">
+            <code className="acct-phone__url" data-testid="phone-url">
+              {lan.url}
+            </code>
+            <p className="acct-muted">{t("account.phoneHint")}</p>
+          </div>
+        </div>
+      ) : (
+        <>
+          <p className="acct-muted">{t("account.phoneOff")}</p>
+          <code className="acct-phone__cmd">{lan?.command || LAN_COMMAND}</code>
+          <p className="acct-muted">{t("account.phoneOffHint")}</p>
+        </>
+      )}
+      <p className="acct-muted acct-phone__trust">{t("account.phoneTrust")}</p>
+    </section>
+  );
+}
+
 export function AccountMenu(p: AccountMenuProps) {
   const { t, lang } = useI18n();
   const [open, setOpen] = useState(false);
@@ -106,6 +153,21 @@ export function AccountMenu(p: AccountMenuProps) {
       alive = false;
     };
   }, [open, engine]);
+
+  // The address for phones: asked each time the menu opens (the computer may have changed Wi-Fi).
+  const [lan, setLan] = useState<LanInfo | null>(null);
+  const [lanFailed, setLanFailed] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    setLanFailed(false);
+    getLan()
+      .then((l) => alive && setLan(l))
+      .catch(() => alive && setLanFailed(true));
+    return () => {
+      alive = false;
+    };
+  }, [open]);
 
   const langs: { id: Lang; label: string }[] = [
     { id: "en", label: t("lang.en") },
@@ -232,6 +294,7 @@ export function AccountMenu(p: AccountMenuProps) {
             )}
           </section>
 
+          <PhoneOpen lan={lan} failed={lanFailed} />
           <EngineAbout engine={engine} failed={engineFailed} />
         </PopoverPanel>
       )}

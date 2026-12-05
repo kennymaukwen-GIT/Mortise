@@ -24,6 +24,8 @@
     GET  /api/jobs/{id}/pages/{n}/geometry   頁面幾何：照片裡找到的紙張四角、狀態、其他候選、是否需要使用者確認
     GET  /api/jobs/{id}/pages/{n}/elements   可修正的元素清單（文字框、表格、圖片、形狀，含信心值與問題）
     POST /api/jobs/{id}/corrections          送出修正，只從受影響的階段重跑
+    POST /api/jobs/{id}/outputs              加一種輸出格式（只跑⑥⑦，不必重新上傳；四角與修正都保留）
+    GET  /api/lan                            區網開啟的網址與 QR code（python -m mortise serve --lan 啟動時才有）
     GET  /api/jobs/{id}/download/{format}    下載輸出檔（format 為輸出格式或 report）
     POST /api/jobs/{id}/feedback             回饋（評分、意見、元素對或錯、回報錯誤的標籤）
     GET  /api/jobs/{id}/feedback             這份工作已送出的回饋、修正單數量、是否同意用於改善辨識（feedback_api.py）
@@ -65,12 +67,12 @@ from ..artifacts import BlobRef, FidelityReport, Intent, Layout, OutputFile, Out
 from ..config import Config
 from ..pipeline.runner import user_correction
 from ..pipeline.store import atomic_write_text
-from ..stages import s6_export
+from ..stages import s1_input, s6_export
 from ..tools import pdfium as pdf
 from ..tools.units import to_pt
 from ..verify.lines import CODES as LINE_CODES
 from .feedback_api import router as feedback_router
-from .jobs import JobManager
+from .jobs import JobManager, job_outputs
 
 CFG = Config.load()
 JOBS = JobManager(
@@ -228,6 +230,20 @@ def formats() -> list[dict[str, Any]]:
     return [{"format": f.value, "label": FORMAT_LABELS.get(f, f.value), "label_en": FORMAT_LABELS_EN.get(f, f.value), "available": f in ready} for f in OutputFormat]
 
 
+@app.get("/api/lan")
+def lan() -> dict[str, Any]:
+    """在手機上開啟：區網網址與 QR code。只有用 python -m mortise serve --lan 啟動時才有（lan 為 true）；
+    qr 是第一個網址的 QR code 模組矩陣（rows 每列一個字串，"1" 深色），網頁自己畫成 SVG（不必再裝前端的 QR 套件）。
+    沒有開區網時 lan 為 false，command 是要在電腦上執行的指令。"""
+    from ..serve import LAN_ENV, qr_rows
+
+    urls = [u.strip() for u in os.environ.get(LAN_ENV, "").split(",") if u.strip()]
+    if not urls:
+        return {"lan": False, "urls": [], "url": None, "qr": None, "command": "python -m mortise serve --lan"}
+    rows = qr_rows(urls[0])
+    return {"lan": True, "urls": urls, "url": urls[0], "qr": {"size": len(rows), "rows": rows}, "command": "python -m mortise serve --lan"}
+
+
 @app.get("/api/page-sizes")
 def page_sizes() -> list[dict[str, Any]]:
     """輸出尺寸的預設清單（default.toml 的 [output_sizes]）。A、B 系列與 Letter、Legal、Tabloid 一律以直式（寬 ≤ 高）列出，
@@ -253,7 +269,8 @@ async def create_job(
     target_unit: Literal["mm", "cm", "in", "pt"] = Form("mm", description="輸出尺寸的單位"),
 ) -> dict[str, Any]:
     """建立工作。輸出尺寸（target_width、target_height）兩個都有值才算指定：⑤把每一頁等比例縮放到放得進這個尺寸的最大比例並置中；
-    只填一個回 422（不默默忽略，免得使用者以為指定了尺寸）。直式或橫式由前端決定好寬高再送。"""
+    只填一個回 422（不默默忽略，免得使用者以為指定了尺寸）。直式或橫式由前端決定好寬高再送。
+    iPhone 的 HEIC（與 AVIF）照片以內容判斷，直接回 422 並附白話說明（怎麼轉成 JPEG）；其他不認得的檔案照舊建立工作，由①說明原因。"""
     target = _checked_size(target_width, target_height, target_unit, "輸出尺寸")
     size = _checked_size(width, height, unit, "原始尺寸")
     try:
@@ -269,6 +286,10 @@ async def create_job(
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         total = 0
         while chunk := await file.read(1024 * 1024):
+            if total == 0 and (why := s1_input.known_unsupported(chunk[:1024])):
+                tmp.close()  # 認得但不收的格式（iPhone 的 HEIC 等）：直接回 422 與白話說明，不建立工作
+                os.unlink(tmp.name)
+                raise HTTPException(422, why)
             total += len(chunk)
             if total > limit:
                 tmp.close()
@@ -413,7 +434,9 @@ def _box_json(b) -> dict[str, float]:
 
 
 def _intent(pipe) -> Intent:
-    return Intent.model_validate(pipe.state.get("intent") or {})
+    """這份工作的意圖；outputs 是所有輸出格式（上傳時選的在前，之後用 POST /outputs 加的在後）。"""
+    intent = Intent.model_validate(pipe.state.get("intent") or {})
+    return intent.model_copy(update={"outputs": job_outputs(pipe)})
 
 
 def _png_bytes(im: Image.Image) -> bytes:
@@ -898,6 +921,29 @@ def post_corrections(job_id: str, items: list[CorrectionIn]) -> dict[str, Any]:
             stage = 3  # 指名到文字行：修正辨識結果
         corrections.append(user_correction(stage, it.field, value, it.element_id, (it.page - 1) if it.page else None, n=existing + i))
     JOBS.add_corrections(job_id, corrections)
+    return JOBS.status(job_id)
+
+
+class OutputIn(BaseModel):
+    format: str = Field(..., description="要加的輸出格式，例如 docx_fixed（可用的格式見 /api/formats）")
+
+
+@app.post("/api/jobs/{job_id}/outputs", status_code=202)
+def add_output(job_id: str, body: OutputIn) -> dict[str, Any]:
+    """給已完成（或正在處理）的工作加一種輸出格式：只跑⑥輸出與⑦驗證，沿用①～⑤的產物、使用者拉的四角與所有修正，不必重新上傳。
+    完成後 /report 的 outputs、/download/{格式}、/pages 的 result_images 都有新格式；狀態的 outputs 列出所有格式。
+    這個格式已經有了就直接回現況（不重做）。輸出失敗時工作本身不算失敗，原因在狀態的 output_errors。"""
+    _job(job_id)
+    try:
+        fmt = OutputFormat(body.format.strip())
+    except ValueError:
+        raise HTTPException(422, "不認得的輸出格式。可用的格式見 /api/formats。")
+    if fmt not in set(s6_export.available()):
+        raise HTTPException(422, f"這個輸出格式還沒有開放：{fmt.value}")
+    try:
+        JOBS.add_output(job_id, fmt)
+    except KeyError:
+        raise HTTPException(404, "找不到這份工作（可能已過保留期限而刪除）。")
     return JOBS.status(job_id)
 
 

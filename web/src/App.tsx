@@ -8,7 +8,9 @@ import { SettingsCard } from "./components/SettingsCard";
 import { Stage } from "./components/Stage";
 import type { Lang } from "./i18n/dict";
 import { I18nProvider, useI18n } from "./i18n/I18n";
-import { DEFAULT_ACCEPTED, DEFAULT_MAX_FILE_MB, FALLBACK_PAGE_SIZES, FORMAT_LABELS_EN } from "./lib/catalog";
+import { DEFAULT_ACCEPTED, DEFAULT_MAX_FILE_MB, FALLBACK_PAGE_SIZES, FORMAT_LABELS_EN, formatName } from "./lib/catalog";
+import { pickerAccept } from "./lib/files";
+import type { PrepInfo } from "./lib/imagePrep";
 import * as storage from "./lib/storage";
 import type { RecentJob } from "./lib/storage";
 import { initialState, isWorking, reducer } from "./state/store";
@@ -30,6 +32,7 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
   const [toast, setToast] = useState<string | null>(null);
   const [hasLibreOffice, setHasLibreOffice] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
 
   // Server facts: limits, formats, page sizes.
   useEffect(() => {
@@ -92,7 +95,24 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
-  const ctl = useController(state, dispatch, { maxMb, accepted, presets, formats: formats ?? [], allowTraining, onRecent, onRecentRemoved, notify });
+  // What was done to a phone photo before it was shown (converted from HEIC, or made smaller).
+  const onPrepared = useCallback(
+    (info: PrepInfo) => {
+      const mb = (n: number) => (n / (1024 * 1024)).toFixed(1);
+      const px = (p: [number, number] | null) => (p ? `${p[0]} × ${p[1]}` : "—");
+      setToast(
+        info.convertedFromHeic
+          ? t("prep.heic", { after: mb(info.bytesAfter) })
+          : t("prep.shrunk", { from: px(info.from), to: px(info.to), before: mb(info.bytesBefore), after: mb(info.bytesAfter) }),
+      );
+    },
+    [t],
+  );
+  const onAddFailed = useCallback(
+    (format: string, reason: string) => setToast(t("card.addFailed", { format: formatName(format, formats, lang), msg: reason })),
+    [t, formats, lang],
+  );
+  const ctl = useController(state, dispatch, { maxMb, accepted, presets, formats: formats ?? [], allowTraining, onRecent, onRecentRemoved, notify, onPrepared, onAddFailed });
   const feedback = useFeedback(state.jobId, state.phase === "done", state.resultVersion);
   const exportFeedback = useCallback(async () => {
     const id = state.jobId;
@@ -141,6 +161,7 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
   }, []);
 
   const pickFile = () => fileInput.current?.click();
+  const takePhoto = () => cameraInput.current?.click();
   const fileName = state.file?.name ?? state.jobFilename;
   const toastText = toast === "file.deleted" ? t("file.deleted") : toast;
   const formatsReady = useMemo(() => !!formats?.some((f) => f.available), [formats]);
@@ -194,8 +215,24 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
           className="visually-hidden"
           tabIndex={-1}
           aria-hidden="true"
-          accept={[...accepted, ".pdf", ".png", ".jpg", ".jpeg"].join(",")}
+          accept={pickerAccept(accepted)}
           data-testid="file-input"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void ctl.openFile(f);
+          }}
+        />
+        {/* Phones: opens the camera straight away (the "Take a photo" button shows on touch screens only). */}
+        <input
+          ref={cameraInput}
+          type="file"
+          className="visually-hidden"
+          tabIndex={-1}
+          aria-hidden="true"
+          accept="image/*"
+          capture="environment"
+          data-testid="camera-input"
           onChange={(e) => {
             const f = e.target.files?.[0];
             e.target.value = "";
@@ -212,6 +249,8 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
           serverHasLibreOffice={hasLibreOffice}
           onJobMissing={() => void ctl.checkJob()}
           onPickFile={pickFile}
+          onTakePhoto={takePhoto}
+          formats={formats}
           onDropFile={(f) => void ctl.openFile(f)}
           onCancel={() => void ctl.cancel()}
           onRetry={() => void ctl.retry()}

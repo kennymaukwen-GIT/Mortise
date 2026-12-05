@@ -227,6 +227,8 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
                 corner_radius_pt=(s.corner_radius * w) if s.corner_radius else None, path=path_pt,
             ))
         tables = [_table(t, el, pl, lines, w, c, subs, same, style_counter, style_role, color_counter, doc_fonts) for t in pl.tables]
+        if el.production_line.value == "image":
+            tables = _lift_tables(tables, [*shapes, *images, *vectors])
         bg = el.background
         pages.append(
             StyledPage(
@@ -559,6 +561,26 @@ def infer_number(text: str) -> tuple[float, str] | None:
     return (-value if neg else value), fmt
 
 
+def _lift_tables(tables: list, items: list) -> list:
+    """量測產線（照片、截圖、掃描）：表格的圖層提到整個落在表格範圍內的形狀、圖片之上。
+    ③ 把表格放在最底下那條格線的圖層，表格裡另外找到的色塊與陰影圖片（斑馬紋、翻拍的陰影）圖層比它高；
+    表格的字跟著表格一起畫，就被這些色塊蓋住（實測：摺痕照片的中文表格 74% 的字看不到、斑馬紋截圖 50%）。
+    九成以上落在表格範圍裡的形狀與圖片是表格的底色、陰影或格子裡的圖，該在表格的字下面；表格自己的格線畫在它們上面也和原圖一樣。
+    原生 PDF 的圖層照來源檔，不在這裡改。"""
+    out = []
+    for t in tables:
+        x0, y0, x1, y1 = t.box.x, t.box.y, t.box.x + t.box.w, t.box.y + t.box.h
+        top = t.z
+        for it in items:
+            b = it.box
+            fx = (min(x1, b.x + b.w) - max(x0, b.x)) / b.w if b.w > 1e-6 else float(x0 - 0.5 <= b.x <= x1 + 0.5)
+            fy = (min(y1, b.y + b.h) - max(y0, b.y)) / b.h if b.h > 1e-6 else float(y0 - 0.5 <= b.y <= y1 + 0.5)
+            if fx > 0 and fy > 0 and fx * fy >= 0.9 and it.z >= top:
+                top = it.z + 1
+        out.append(t if top == t.z else t.model_copy(update={"z": top}))
+    return out
+
+
 def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, same: bool, style_counter, style_role, color_counter, doc_fonts=None):
     """④的表格結構 → 成品表格：欄寬、列高、儲存格的段落、底色、框線、邊距、垂直對齊、數字格式。"""
     from ..artifacts import Border, StyledCell, StyledTable
@@ -570,22 +592,28 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
     seg = region.segments if region else []
     color = (region.line_color if region and region.line_color else None) or Color(r=0, g=0, b=0)
     width_pt = (region.line_width * w) if region and region.line_width else 0.5
+    # 量測產線：整張表的字級、字型、粗細一起定案（表頭一組、內文一組）。
+    # 同一張表的格子幾乎都用同一套字；只在單一段落裡投票，一格一格會各自量出不同的字級與字型（實測：翻拍課表第一欄的格子量出 11、13、15 pt 與五種字型）
+    by_group: dict[bool, list[TextLine]] = {}
+    for cl in t.cells:
+        for pid in cl.paragraph_ids:
+            by_group.setdefault(bool(cl.header), []).extend(lines[i] for i in pars[pid].line_ids)
+    settled: dict = {}
+    for g_lines in by_group.values():
+        settled.update(_settle(g_lines, w, c, doc_fonts or {}))
     cells = []
     for cl in t.cells:
         l, top, r, b = cl.quad.bbox
         sps: list[StyledParagraph] = []
         cell_lines = []
+        par_src: list[tuple[list[TextLine], list[str], float | None]] = []
         for pid in cl.paragraph_ids:
             p = pars[pid]
             p_lines = [lines[i] for i in p.line_ids]
             cell_lines += p_lines
-            runs = _runs(p_lines, p.joiners, w, c, subs, doc_fonts)
-            for rn in runs:
-                sig = (rn.font.family.value, rn.size_pt.value, rn.bold, rn.italic, rn.color.hex)
-                style_counter[sig] += len(rn.text)
-                style_role.setdefault(sig, Role.BODY)
-                color_counter[rn.color.hex] += len(rn.text)
-            sps.append(StyledParagraph(id=p.id, runs=runs, align=p.alignment.value, line_spacing=_line_spacing(p_lines, p.line_pitch, runs, w, c, same), role=Role.BODY, source_line_count=len(p.line_ids)))
+            runs = _runs(p_lines, p.joiners, w, c, subs, doc_fonts, settled=settled)
+            par_src.append((p_lines, p.joiners, p.line_pitch))
+            sps.append(StyledParagraph(id=p.id, runs=runs, align=p.alignment.value, role=Role.BODY, source_line_count=len(p.line_ids)))
         if cell_lines:
             tl, tt = min(ln.quad.bbox[0] for ln in cell_lines), min(ln.quad.bbox[1] for ln in cell_lines)
             tr, tb = max(ln.quad.bbox[2] for ln in cell_lines), max(ln.quad.bbox[3] for ln in cell_lines)
@@ -596,10 +624,28 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
                 v_align = "bottom"
             else:
                 v_align = "top"
-            side = max(0.0, min(gap_l, gap_r)) if sps and sps[0].align == Align.CENTER else max(0.0, gap_l)
-            margins = [max(0.0, gap_t) if v_align == "top" else 0.0, max(0.0, gap_r) if sps and sps[0].align == Align.RIGHT else side, max(0.0, gap_b) if v_align == "bottom" else 0.0, side]
+            # 對齊的那一邊用量到的距離；另一邊不超過兩邊較小的距離：原圖最長的一行一定放得下（否則靠左的字貼近右框線時會被擠到下一行）
+            side = max(0.0, min(gap_l, gap_r))
+            align0 = sps[0].align if sps else Align.LEFT
+            margins = [
+                max(0.0, gap_t) if v_align == "top" else 0.0, max(0.0, gap_r) if align0 == Align.RIGHT else side,
+                max(0.0, gap_b) if v_align == "bottom" else 0.0, side if align0 in (Align.CENTER, Align.RIGHT) else max(0.0, gap_l),
+            ]
+            inner_w = (r - l) * w - margins[1] - margins[3]
+            sps = [_fit_cell_paragraph(sp, src[0], src[1], inner_w, w, c) for sp, src in zip(sps, par_src)]
+            sps = _fit_cell_height(sps, par_src, (b - top) * w - margins[0] - margins[2], w, c)
+            if v_align == "top" and not any(r.font_size.source == Provenance.EXACT for ln in cell_lines for r in ln.runs):
+                m = _top_margin_from_baseline(sps[0], par_src[0][0][0], top * w, b * w, w)
+                margins[0] = margins[0] if m is None else m
         else:
             v_align, margins = "top", [0.0, 0.0, 0.0, 0.0]
+        for k, (sp, (p_lines, _, pitch)) in enumerate(zip(sps, par_src)):
+            sps[k] = sp.model_copy(update={"line_spacing": _line_spacing(p_lines, pitch, sp.runs, w, c, same)})
+            for rn in sp.runs:
+                sig = (rn.font.family.value, rn.size_pt.value, rn.bold, rn.italic, rn.color.hex)
+                style_counter[sig] += len(rn.text)
+                style_role.setdefault(sig, Role.BODY)
+                color_counter[rn.color.hex] += len(rn.text)
         fill = None
         if region:
             for fq, fc in region.cell_fills:
@@ -623,6 +669,160 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
         id=t.id, box=_box(t.quad, w), z=t.z, col_widths_pt=[(b - a) * w for a, b in zip(xs, xs[1:])],
         row_heights_pt=[(b - a) * w for a, b in zip(ys, ys[1:])], cells=cells, header_rows=t.header_rows,
     )
+
+
+_ASC_CACHE: dict[str, tuple[float, float] | None] = {}
+
+
+def _font_extent(family: str) -> tuple[float, float] | None:
+    """字型的 hhea 上緣與下緣（字身的比例，下緣為正）；字型檔由 mortise.tools.fontfind 找。找不到回傳 None。"""
+    if family not in _ASC_CACHE:
+        val = None
+        try:
+            from fontTools.ttLib import TTFont
+
+            from ..tools import fontfind
+
+            found = fontfind.find_file(family)
+            if found is not None:
+                ft = TTFont(found[0], fontNumber=found[1], lazy=True)
+                upm = float(ft["head"].unitsPerEm)
+                val = (ft["hhea"].ascent / upm, abs(ft["hhea"].descent) / upm)
+        except Exception:
+            val = None
+        _ASC_CACHE[family] = val
+    return _ASC_CACHE[family]
+
+
+def _top_margin_from_baseline(sp: StyledParagraph, line: TextLine, top_pt: float, bottom_pt: float, w: float) -> float | None:
+    """量測產線、靠上對齊的儲存格，上邊距改由量到的第一行基線推回：
+    輸出器把第一行的基線放在「上邊距 + 字型上緣 × 字級」，上緣因字型而異：同樣 14 pt，Loma 的上緣比 Liberation Sans 高 3.4 pt（1.149 對 0.905 個字身）。
+    照文字框邊緣量的邊距，字型一換，整行字就上下移（實測：截圖表格的格子改用正確的 Liberation Sans 後，字比原圖高約 4 pt）。
+    改成「基線位置 − 這個字型的上緣」，換什麼字型基線都落在原圖的位置。量不到字型回傳 None（沿用原本的邊距）。
+    這一行的文字框超出格子上下緣（超過 0.5 pt 的取整誤差）時也回傳 None：框裡含了格線或別列的筆畫，量到的基線不可靠
+    （實測：傾斜 2° 的翻拍文件，「營收（萬元）」的框往下多含了格線，框高 27 pt、量到的基線落在列的下緣，字被往下推 4.8 pt）。
+    靠下對齊不換算：同樣做法用在靠下對齊（基線 + 字型下緣）時，8 張合成照片裡 2 張分數下降、1 張上升，合計是退步。"""
+    if not sp.runs:
+        return None
+    if line.quad.bbox[1] * w < top_pt - 0.5 or line.quad.bbox[3] * w > bottom_pt + 0.5:
+        return None
+    size = max(rn.size_pt.value for rn in sp.runs)
+    ext = _font_extent(sp.runs[0].font.family.value) or _font_extent(sp.runs[0].font.verification_family)
+    if ext is None or size <= 0:
+        return None
+    base = (line.baseline[0].y + line.baseline[1].y) / 2 * w
+    return max(0.0, base - ext[0] * size - top_pt)
+
+
+def _line_widths(sp: StyledParagraph, p_lines: list[TextLine], joiners: list[str]) -> list[float] | None:
+    """成品段落照原圖的每一行切開，各行用成品的字型、字級排出來有多寬（pt）。量不到字型回傳 None。"""
+    from ..exporters.docx_common import text_width_pt
+
+    spans, pos = [], 0
+    for i, ln in enumerate(p_lines):
+        if i:
+            pos += len(joiners[i - 1]) if i - 1 < len(joiners) else 0
+        spans.append((pos, pos + len(ln.text)))
+        pos += len(ln.text)
+    out = [0.0] * len(spans)
+    start = 0
+    for rn in sp.runs:
+        for k, (a, b) in enumerate(spans):
+            lo, hi = max(a, start), min(b, start + len(rn.text))
+            if hi <= lo:
+                continue
+            piece = rn.text[lo - start:hi - start]
+            if hi == b:
+                piece = piece.rstrip()  # 行尾空白不佔寬
+            tw = text_width_pt(piece, rn.font.family.value, rn.size_pt.value, rn.bold)
+            if tw is None:
+                tw = text_width_pt(piece, rn.font.verification_family, rn.size_pt.value, rn.bold)
+            if tw is None:
+                return None
+            out[k] += tw
+        start += len(rn.text)
+    return out
+
+
+def _fit_cell_paragraph(sp: StyledParagraph, p_lines: list[TextLine], joiners: list[str], inner_w: float, w: float, c: dict) -> StyledParagraph:
+    """量測產線的儲存格段落：照原圖斷行的每一行，用成品字型排出來不能比原圖那一行寬（容許 table_fit_width_tol 與 table_fit_slack_em），
+    也不能超出格子的可用寬度；太寬就把整段的字級等比縮小（不放大）。
+
+    為什麼：格子的寬是固定的，原圖的字一定排得進去；量出來的字級偏大（格線被算進文字框、頁面長寬比估錯、
+    換了較寬的替代字型）時，輸出器只能多折一行，多出來的行就畫到下一列、和下一列的字疊在一起。
+    水平方向的寬度不受這些誤差影響，拿原圖每一行的寬來約束字級。精確擷取（原生 PDF）的字級不動。"""
+    if not sp.runs or not p_lines or any(r.font_size.source == Provenance.EXACT for ln in p_lines for r in ln.runs):
+        return sp
+    widths = _line_widths(sp, p_lines, joiners)
+    if not widths:
+        return sp
+    tol = float(c.get("table_fit_width_tol", 0.05))
+    slack_em = float(c.get("table_fit_slack_em", 0.3))
+    size0 = max(rn.size_pt.value for rn in sp.runs)
+    factor = 1.0
+    for ln, tw in zip(p_lines, widths):
+        if tw <= 0:
+            continue
+        if inner_w > 0:
+            factor = min(factor, inner_w / tw)
+        if sum(1 for ch in ln.text if ch.strip()) <= int(c.get("table_fit_min_chars", 3)):
+            continue  # 只有一兩個字（列號「1」）：字框貼著筆畫、量不到字的左右留白，寬度不可靠，只要求放得進格子
+        # 原圖的字框量的是筆畫的範圍，排版的寬是字的前進寬度：兩頭的字身留白、OCR 多認的一個空白（「1 ,480」）
+        # 合計約 slack_em 個字寬，短字串不能因此被縮（實測：沒有這段餘裕時，翻拍文件的數字格從 14 pt 被縮成 11 pt）。
+        # 縮放後的字級 s' 要滿足 tw·s'/s ≤ 原寬·(1+tol) + slack_em·s'
+        room = tw - slack_em * size0
+        if room > 0:
+            factor = min(factor, ln.quad.width * w * (1.0 + tol) / room)
+    if factor >= 0.995:
+        return sp
+    factor = max(factor, float(c.get("table_fit_min_scale", 0.5)))
+    step = f"{NAME}.table_fit@{VERSION}"
+    runs = []
+    for rn in sp.runs:
+        v = rn.size_pt.value * factor
+        snapped = int(v / c["size_snap_step_pt"]) * c["size_snap_step_pt"]  # 往下吸附，吸附後一樣放得進去
+        v = snapped if snapped >= 0.9 * v else round(v, 2)
+        size = measured(float(v), min(rn.size_pt.confidence, 0.6), Provenance.MEASURED, step, error=round(rn.size_pt.value - v, 3))
+        runs.append(rn.model_copy(update={"size_pt": size}))
+    return sp.model_copy(update={"runs": runs})
+
+
+def _fit_cell_height(sps: list[StyledParagraph], par_src: list, inner_h: float, w: float, c: dict) -> list[StyledParagraph]:
+    """量測產線的儲存格：所有段落疊起來的高度不能超過格子的可用高度，否則多出來的部分畫到上一列或下一列。
+    量得到行距的段落（好幾行、或硬換行分出來的段落）照原圖的行距，高度固定；其餘單行段落的行高約字級 × font_line_height，
+    超出時只把這些段落的字級等比縮小（不放大，最多縮到 table_fit_min_scale）。
+    例：翻拍課表陰影裡 OCR 把兩三行併成一行、量出 38 pt 的字（寬度約束後還有 22 pt），和另外兩行一起疊在 54 pt 高的格子裡，
+    靠下對齊時上面那一行被推過上框線。"""
+    if inner_h <= 0 or not sps:
+        return sps
+    lh = float(c.get("font_line_height", 1.2))
+    fixed, scalable = 0.0, 0.0
+    flex: list[int] = []
+    for k, (sp, (p_lines, _, pitch)) in enumerate(zip(sps, par_src)):
+        if not sp.runs:
+            continue
+        size = max(rn.size_pt.value for rn in sp.runs)
+        if pitch is not None:
+            fixed += pitch * w * len(p_lines)
+        elif any(r.font_size.source == Provenance.EXACT for ln in p_lines for r in ln.runs):
+            fixed += size * lh * len(p_lines)
+        else:
+            scalable += size * lh * len(p_lines)
+            flex.append(k)
+    if not flex or fixed + scalable <= inner_h or inner_h - fixed <= 0:
+        return sps
+    factor = max((inner_h - fixed) / scalable, float(c.get("table_fit_min_scale", 0.5)))
+    step = f"{NAME}.table_fit@{VERSION}"
+    out = list(sps)
+    for k in flex:
+        runs = []
+        for rn in out[k].runs:
+            v = rn.size_pt.value * factor
+            snapped = int(v / c["size_snap_step_pt"]) * c["size_snap_step_pt"]
+            v = snapped if snapped >= 0.9 * v else round(v, 2)
+            runs.append(rn.model_copy(update={"size_pt": measured(float(v), min(rn.size_pt.confidence, 0.6), Provenance.MEASURED, step, error=round(rn.size_pt.value - v, 3))}))
+        out[k] = out[k].model_copy(update={"runs": runs})
+    return out
 
 
 _TOTAL_WORDS = ("合計", "總計", "小計", "總和", "共計", "total", "sum", "subtotal")
@@ -887,10 +1087,12 @@ def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict) -> dict[i
     return out
 
 
-def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: dict[str, str], doc_fonts: dict[str, str] | None = None) -> list[StyledRun]:
-    """把一段的各行接起來，樣式相同的相鄰文字併成一段。量測產線的值先做段落內定案（_settle）。"""
+def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: dict[str, str], doc_fonts: dict[str, str] | None = None, settled: dict | None = None) -> list[StyledRun]:
+    """把一段的各行接起來，樣式相同的相鄰文字併成一段。量測產線的值先做段落內定案（_settle）；
+    呼叫端已經在更大的範圍定案過（例如整張表格，見 _table）就傳 settled 進來。"""
     step = f"{NAME}.font_size@{VERSION}"
-    settled = _settle(lines, w, c, doc_fonts or {})
+    if settled is None:
+        settled = _settle(lines, w, c, doc_fonts or {})
     out: list[StyledRun] = []
     for i, line in enumerate(lines):
         for j, r in enumerate(line.runs):

@@ -5,10 +5,11 @@ import { ApiError } from "../api/client";
 import type { CorrectionIn, FormatInfo, PageSizePreset } from "../api/types";
 import { fromException, fromServerFailure } from "../lib/errors";
 import { checkFile, sniff } from "../lib/files";
+import { looksHeic, preparePicture, PrepError, prepKind, type PrepInfo } from "../lib/imagePrep";
 import { openLocal, OpenError } from "../lib/localDoc";
 import { deleteSoon, resumePendingDeletes } from "../lib/pendingDelete";
 import type { RecentJob } from "../lib/storage";
-import { blocks, resolveOrigin, resolveTarget, settingsFromIntent, sourceOrientation } from "./derive";
+import { blocks, canAddFormat, resolveOrigin, resolveTarget, settingsFromIntent, sourceOrientation, specFromIntent, specOf } from "./derive";
 import { isWorking, type Action, type FrameMessage, type State } from "./store";
 
 export interface ControllerDeps {
@@ -20,6 +21,10 @@ export interface ControllerDeps {
   onRecent: (job: RecentJob) => void;
   onRecentRemoved: (jobId: string) => void;
   notify: (text: string) => void;
+  /** A photo was converted or shrunk before upload (shown as a short note). */
+  onPrepared?: (info: PrepInfo) => void;
+  /** An added output format could not be made (format id, plain reason from the server). */
+  onAddFailed?: (format: string, reason: string) => void;
 }
 
 export interface Controller {
@@ -101,10 +106,22 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
         const [pages, report] = await Promise.all([api.withRetry(() => api.getPages(jobId), stop), api.withRetry(() => api.getReport(jobId), stop).catch(() => null)]);
         if (stop()) return;
         const score = report?.overall_score ?? null;
-        const fmt = stateRef.current.jobFormat;
+        const outputs = report?.outputs ? report.outputs.map((o) => o.format) : undefined;
+        // A format was being added: show it when it was made; otherwise say why (the job itself is fine).
+        const adding = stateRef.current.progress.adding;
+        let format: string | null = null;
+        if (adding) {
+          if (outputs?.includes(adding)) format = adding;
+          else {
+            const st = await api.getJob(jobId).catch(() => null);
+            depsRef.current.onAddFailed?.(adding, st?.output_errors?.[adding] ?? "");
+          }
+        }
+        if (stop()) return;
+        const fmt = format ?? stateRef.current.jobFormat;
         const noGraphics = !!report?.outputs?.some((o) => o.format === fmt && o.vector_count === 0);
-        dispatch({ type: "JOB_DONE", pages, score, notes: report?.notes ?? [], noGraphics });
-        recent(jobId, { score, status: "done" });
+        dispatch({ type: "JOB_DONE", pages, score, notes: report?.notes ?? [], noGraphics, outputs, format });
+        recent(jobId, { score, status: "done", ...(format ? { format } : {}) });
       } catch (e) {
         if (stop()) return;
         if (e instanceof ApiError && e.status === 404) return gone(jobId);
@@ -151,52 +168,94 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
         dispatch({ type: "FRAME_ERROR", error: { key: "err.busy" } });
         return;
       }
-      const check = checkFile(file, d.accepted, d.maxMb);
-      if (!check.ok) {
-        dispatch({
-          type: "FRAME_ERROR",
-          error:
-            check.reason === "type"
-              ? { key: "err.type", vars: { name: file.name } }
-              : { key: "err.size", vars: { name: file.name, size: check.sizeMb.toFixed(1), mb: d.maxMb } },
-        });
+      const tooBig = (sizeMb: number): FrameMessage => ({ key: "err.size", vars: { name: file.name, size: sizeMb.toFixed(1), mb: d.maxMb } });
+      // iPhone HEIC photos pass this first check: they are turned into JPEG below when the browser can decode them.
+      const first = checkFile(file, d.accepted, d.maxMb);
+      if (!first.ok && !(first.reason === "type" && looksHeic(file))) {
+        dispatch({ type: "FRAME_ERROR", error: first.reason === "type" ? { key: "err.type", vars: { name: file.name } } : tooBig(first.sizeMb) });
         return;
       }
       const seq = ++openSeq.current;
       dispatch({ type: "OPEN_START", file });
       try {
-        const magic = await sniff(file);
+        // Phone photos: HEIC → JPEG, very large photos shrunk (lib/imagePrep.ts). PDFs and PNGs stay as they are.
+        let f = file;
+        const kind = await prepKind(file);
+        if (kind === "heic" || kind === "jpeg") {
+          const r = await preparePicture(file);
+          if (seq !== openSeq.current) return;
+          f = r.file;
+          if (r.info.changed) d.onPrepared?.(r.info);
+        } else if (looksHeic(file)) {
+          dispatch({ type: "OPEN_FAIL", error: { key: "err.type", vars: { name: file.name } } });
+          return;
+        }
+        const check = checkFile(f, d.accepted, d.maxMb);
+        if (!check.ok) {
+          if (seq === openSeq.current) dispatch({ type: "OPEN_FAIL", error: check.reason === "type" ? { key: "err.type", vars: { name: file.name } } : tooBig(check.sizeMb) });
+          return;
+        }
+        const magic = await sniff(f);
         if (!magic || (check.kind === "pdf") !== (magic === "pdf")) {
           if (seq === openSeq.current) dispatch({ type: "OPEN_FAIL", error: { key: "err.type", vars: { name: file.name } } });
           return;
         }
-        const doc = await openLocal(file, check.kind);
+        const doc = await openLocal(f, check.kind);
         if (seq !== openSeq.current) {
           doc.destroy();
           return;
         }
         // Only now that the new file is known to be good: stop following a job that ran in the background.
         stopWatching();
-        dispatch({ type: "OPEN_OK", file, doc });
+        dispatch({ type: "OPEN_OK", file: f, doc });
       } catch (e) {
-        if (seq === openSeq.current) dispatch({ type: "OPEN_FAIL", error: openFailure(e, file.name) });
+        if (seq !== openSeq.current) return;
+        dispatch({ type: "OPEN_FAIL", error: e instanceof PrepError ? { key: "err.heic", vars: { name: file.name } } : openFailure(e, file.name) });
       }
     },
     [dispatch], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
+  /** Add an output format to the job on screen: the server re-runs only export and verify (nothing is uploaded). */
+  const addFormat = async (jobId: string, format: string) => {
+    const ctrl = new AbortController();
+    busyRef.current = ctrl;
+    dispatch({ type: "ADD_FORMAT_START", format });
+    try {
+      const st = await api.withRetry(() => api.addOutput(jobId, format), () => stateRef.current.jobId !== jobId);
+      if (stateRef.current.jobId !== jobId) return;
+      if (st.status === "done") await finishJob(jobId);
+      else follow(jobId);
+    } catch (e) {
+      if (stateRef.current.jobId !== jobId) return;
+      if (e instanceof ApiError && e.status === 404) return gone(jobId);
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+        // The server refused this format: the job and its result are fine, say why and stay on the result.
+        dispatch({ type: "ADD_FORMAT_CANCEL" });
+        depsRef.current.onAddFailed?.(format, e.message);
+        return;
+      }
+      dispatch({ type: "JOB_FAILED", error: fromException(e, "follow") });
+    } finally {
+      if (busyRef.current === ctrl) busyRef.current = null;
+    }
+  };
+
   const convert = useCallback(async () => {
     const s = stateRef.current;
     const d = depsRef.current;
-    if (!s.file || busyRef.current) return;
+    if (busyRef.current) return;
     if (s.phase === "uploading" || s.phase === "converting" || s.phase === "opening") return;
+    // Same file and sizes, only the format changed: add it to the same job (the corners and corrections are kept).
+    if (canAddFormat(s, d.presets)) return addFormat(s.jobId!, s.settings.format);
+    if (!s.file) return;
     const origin = resolveOrigin(s.settings);
     const target = resolveTarget(s.settings, d.presets, sourceOrientation(s.doc, s.pages));
     if (blocks(origin) || blocks(target)) return;
     const ctrl = new AbortController();
     busyRef.current = ctrl;
     const format = s.settings.format;
-    dispatch({ type: "UPLOAD_START", format, hadOriginSize: origin.kind === "ok" });
+    dispatch({ type: "UPLOAD_START", format, hadOriginSize: origin.kind === "ok", spec: specOf(s.settings, d.presets, sourceOrientation(s.doc, s.pages)) });
     uploadAbort.current = ctrl;
     try {
       const st = await api.createJob(
@@ -270,7 +329,16 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
       const st = await api.withRetry(() => api.getJob(job.jobId), () => stateRef.current.jobId !== job.jobId);
       if (stateRef.current.jobId !== job.jobId) return;
       const settings = settingsFromIntent(st.intent, depsRef.current.presets);
-      dispatch({ type: "JOB_META", hadOriginSize: !!st.intent?.known_size, settings, filename: st.filename ?? job.filename, format: st.intent?.outputs?.[0] });
+      // The format on screen: the one this browser last showed for the job if the job still has it, else the first.
+      const format = job.format && st.outputs?.includes(job.format) ? job.format : st.intent?.outputs?.[0];
+      dispatch({
+        type: "JOB_META",
+        hadOriginSize: !!st.intent?.known_size,
+        settings: { ...settings, ...(format ? { format } : {}) },
+        filename: st.filename ?? job.filename,
+        format,
+        spec: specFromIntent(st.intent),
+      });
       await resume(job.jobId);
     } catch (e) {
       if (stateRef.current.jobId !== job.jobId) return;

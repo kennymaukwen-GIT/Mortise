@@ -1022,6 +1022,99 @@ def build_styles(docx_doc, doc: StyledDoc, ctx: Ctx, builtin_headings: bool = Tr
 # ---------- 表格 ----------
 
 
+def _cell_top_margin(c, ctx: Ctx) -> float:
+    """寫進 Word 的儲存格上邊距（成品文件的 pt，尚未乘 ctx.scale）。
+    成品文件的約定：靠上對齊的格子，第一行基線落在「格子上緣 + 上邊距 + 第一行字型的 hhea 上緣 × 字級」
+    （可編輯 PDF、SVG 照這個放；⑤ 量測儲存格的上邊距也是照這個約定、由量到的基線推回）。這裡的字型是可編輯 PDF 內嵌的字型，
+    不是寫進 Word 的字型（兩者常常不同，例如 Loma 與 Arial）。
+    LibreOffice（與 Word）放第一行基線的位置不同：固定行高時在「上邊距 + 0.8 × 行高」（docx_fixed._baseline_shift 的實測），
+    單倍行距時在「上邊距 +（hhea 上緣 + 行距間隙）× 字級」。兩者差多少，上邊距就加減多少，Word 的字才和 PDF 落在同一條基線上
+    （實測：照原本的上邊距直接寫，Word 版格子裡的字比 PDF 版低，各張表的中位數 0 到 1.2 pt、最多 5.5 pt；合成翻拍與原生課表）。靠中、靠下對齊與其他行距不換算。"""
+    top = c.margins_pt[0]
+    if c.v_align != "top" or not c.paragraphs or not c.paragraphs[0].runs:
+        return top
+    sp = c.paragraphs[0]
+    ls = sp.line_spacing.value if sp.line_spacing else None
+    exact = ls is not None and ls.mode.value == "exact"
+    if ls is not None and not exact and not (ls.mode.value == "multiple" and abs(ls.value - 1.0) < 1e-6):
+        return top
+    want, engine = [], []
+    for r in sp.runs:
+        if not r.text.strip():
+            continue
+        # want 用可編輯 PDF 實際內嵌的字型（先找推論的字型，找不到才用驗證字型；與 ai_pdf 選字型、⑤ 推上邊距的順序相同），
+        # engine 用寫進 Word 的字型。兩者常常不同：曾經兩邊都用 Word 的字型算，PDF 內嵌 Loma（上緣 1.149 em）、Word 寫 Arial（0.905 em），
+        # 14 pt 的字 Word 版比 PDF 版高 3.4 pt（實測截圖表格 3.3 pt）。
+        asc = next((v for v in (font_ascent_em(f) for f in (r.font.family.value, r.font.verification_family) if f) if v is not None), None)
+        wfam = (r.font.verification_family or r.font.family.value) if r.font.east_asian else ctx.font_name(r.font, record=False)
+        first = font_first_baseline_em(wfam)
+        if asc is None or first is None:
+            return top
+        want.append(asc * r.size_pt.value)
+        engine.append(first * r.size_pt.value)
+    if not want:
+        return top
+    return max(0.0, top + max(want) - (0.8 * ls.value if exact else max(engine)))
+
+
+_CELL_WRAP_SLACK_PT = 1.5  # 原圖只有一行的儲存格段落，寫入字型排出來的寬度之外再留這麼多（pt）才不會被折行（初始值：大於 twip 取整與字型微差，小於一個字寬）
+
+
+def _cell_side_margins(c, ctx: Ctx, cell_w: float) -> tuple[float, float]:
+    """寫進 Word 的儲存格左、右邊距（成品文件的 pt，尚未乘 ctx.scale）；cell_w 是格寬（已乘 ctx.scale，與 w:tcW 相同）。
+    ⑤ 量到的邊距在非對齊的一側取左右兩邊較小的距離，原圖最長的那一行剛好佔滿可用寬度；Word（LibreOffice）用寫入的字型排，
+    字寬只要多一點點，最後一個字就被擠到下一行、畫進下一列
+    （實測：「Q2」可用 11.3 pt、字寬 11.34 pt；「2030」可用 20.0 pt、字寬剛好 20.0 pt；截圖表格五格「Central」折成「Centra」＋「l」）。
+    原圖只有一行的段落，用寫入的字型量字寬，再加 _CELL_WRAP_SLACK_PT 仍放不下時，縮非對齊那一側的邊距（不小於 0）：
+    靠左（與左右對齊）縮右邊、靠右縮左邊、置中兩邊縮一樣多；字的位置不變（靠左的字從左邊距起排、靠右的排到右邊距、置中的中心不動）。
+    兩邊都縮到 0 還放不下就照樣折行（格子本來就太窄）。"""
+    left, right = c.margins_pt[3], c.margins_pt[1]
+    if not c.paragraphs:
+        return left, right
+    s = ctx.scale
+    latin, _ea = context_fonts(c.paragraphs, ctx)
+    need = 0.0
+    for sp in c.paragraphs:
+        if sp.source_line_count > 1 or not sp.runs:
+            continue
+        w = sp.first_line_indent_pt * s
+        text = "".join(r.text for r in sp.runs)
+        tail = len(text) - len(text.rstrip())  # 行尾的空白不佔寬（不會因為它換行）
+        for k, r in enumerate(sp.runs):
+            t = r.text
+            if k == len(sp.runs) - 1 and tail:
+                t = t[: max(0, len(t) - tail)]
+            fam = (r.font.verification_family or r.font.family.value) if r.font.east_asian else ctx.font_name(r.font, context_latin=latin, record=False)
+            tw = text_width_pt(t, fam, r.size_pt.value * s, r.bold) if t else 0.0
+            if tw is None:
+                return left, right
+            w += tw
+        need = max(need, w)
+    deficit = need + _CELL_WRAP_SLACK_PT * s - (cell_w - (left + right) * s)
+    if need <= 0 or deficit <= 0:
+        return left, right
+    deficit /= s
+    align = c.paragraphs[0].align
+    if align == Align.CENTER:
+        d = min(deficit / 2, left, right)
+        left, right, deficit = left - d, right - d, deficit - 2 * d
+        order = ("left", "right") if left >= right else ("right", "left")
+    elif align == Align.RIGHT:
+        order = ("left", "right")
+    else:
+        order = ("right", "left")
+    for side in order:
+        if deficit <= 0:
+            break
+        if side == "left":
+            d = min(deficit, left)
+            left, deficit = left - d, deficit - d
+        else:
+            d = min(deficit, right)
+            right, deficit = right - d, deficit - d
+    return left, right
+
+
 def build_table(
     tbl: StyledTable,
     ctx: Ctx,
@@ -1079,8 +1172,13 @@ def build_table(
             owner[rc] = c
         if c.value is not None or c.number_format or c.formula:
             ctx.degrade(tbl.id, "儲存格數值、數字格式、公式", "Word 表格只輸出儲存格文字", True)
+    # 上邊距：LibreOffice 讀 Word 檔時，同一列所有格子都套用這一列最大的上邊距（實測：只有一格設 6 pt，同列的其他格也往下 6 pt；
+    # 置中的格子往下 3 pt）。所以每一列的 w:tcMar 上邊距統一寫這一列最小的值，各格多出來的部分改寫成第一段的「段前」距離
+    # （兩種軟體都照各段落自己的段前排），字才會落在各自的基線上。Word 照格子各自的上邊距排，結果相同。
+    want_top = {rc: _cell_top_margin(c, ctx) for rc, c in starts.items()}
+    row_top = [min([v for (r0, _k), v in want_top.items() if r0 == r], default=0.0) for r in range(nrows)]
 
-    def cell_props(tc, c, span: int, vmerge: Optional[str]) -> None:
+    def cell_props(tc, c, span: int, vmerge: Optional[str], row: int) -> None:
         pr = sub(tc, "w:tcPr")
         sub(pr, "w:tcW", {"w:w": sum(twip(w) for w in widths[c.col:c.col + span]), "w:type": "dxa"})
         if span > 1:
@@ -1102,7 +1200,8 @@ def build_table(
             if c.fill.a < 0.999:
                 ctx.degrade(tbl.id, "儲存格底色透明度", "Word 儲存格底色沒有透明度，以不透明顏色輸出", True)
         m = sub(pr, "w:tcMar")
-        for side, v in zip(("top", "left", "bottom", "right"), (c.margins_pt[0], c.margins_pt[3], c.margins_pt[2], c.margins_pt[1])):
+        left, right = _cell_side_margins(c, ctx, sum(widths[c.col:c.col + span]))
+        for side, v in zip(("top", "left", "bottom", "right"), (row_top[row], left, c.margins_pt[2], right)):
             sub(m, f"w:{side}", {"w:w": twip(v * s), "w:type": "dxa"})
         sub(pr, "w:vAlign", {"w:val": {"top": "top", "middle": "center", "bottom": "bottom"}.get(c.v_align, "top")})
 
@@ -1121,16 +1220,19 @@ def build_table(
             tc = sub(tr, "w:tc")
             if c is not None:
                 span = min(c.col_span, ncols - k)
-                cell_props(tc, c, span, "restart" if c.row_span > 1 else None)
+                cell_props(tc, c, span, "restart" if c.row_span > 1 else None, r)
                 latin, ea = context_fonts(c.paragraphs, ctx)
-                for sp in c.paragraphs:
+                extra = want_top[(r, k)] - row_top[r]
+                for j, sp in enumerate(c.paragraphs):
+                    if j == 0 and extra > 0.005:
+                        sp = sp.model_copy(update={"space_before_pt": sp.space_before_pt + extra})
                     tc.append(build_paragraph(sp, ctx, tbl.id, latin, ea, styles.get(sp.style_id or ""), diff))
                 if not c.paragraphs:
                     tc.append(el("w:p"))
                 k += span
             elif o is not None and o.col == k:  # 垂直合併的延續格
                 span = min(o.col_span, ncols - k)
-                cell_props(tc, o, span, "continue")
+                cell_props(tc, o, span, "continue", r)
                 tc.append(el("w:p"))
                 k += span
             else:  # 沒有資料的格，或水平合併中被不完整覆蓋的格
@@ -1864,6 +1966,27 @@ def font_line_height_em(family: str) -> Optional[float]:
 # ---------- 字型量度（基線補償用） ----------
 
 _ASCENT_CACHE: dict[str, Optional[float]] = {}
+_HHEA_ASCENT_CACHE: dict[str, Optional[float]] = {}
+
+
+def font_ascent_em(family: str) -> Optional[float]:
+    """字型的 hhea 上緣（em）：可編輯 PDF 的排版放第一行基線用的量度（見 _cell_top_margin）。
+    只找這個字族本身（fontfind.find_file，不退回別的字型，和 ai_pdf 判斷「有沒有這個字型」相同）；找不到回傳 None。"""
+    if family not in _HHEA_ASCENT_CACHE:
+        val = None
+        try:
+            from fontTools.ttLib import TTFont
+
+            from ..tools import fontfind
+
+            found = fontfind.find_file(family)
+            if found is not None:
+                f = TTFont(found[0], fontNumber=found[1], lazy=True)
+                val = f["hhea"].ascent / f["head"].unitsPerEm
+        except Exception:
+            val = None
+        _HHEA_ASCENT_CACHE[family] = val
+    return _HHEA_ASCENT_CACHE[family]
 
 
 def font_first_baseline_em(family: str) -> Optional[float]:

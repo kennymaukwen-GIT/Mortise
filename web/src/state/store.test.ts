@@ -153,3 +153,52 @@ describe("reducer", () => {
     expect(s.settings.originW).toBe("");
   });
 });
+
+describe("adding a format to a finished job", () => {
+  function finished(): State {
+    let s = reducer(loaded(), { type: "UPLOAD_START", format: "pdf", hadOriginSize: false, spec: { origin: null, target: null } });
+    expect(s.jobSpec).toEqual({ origin: null, target: null });
+    s = reducer(s, { type: "JOB_CREATED", status: status() });
+    return reducer(s, { type: "JOB_DONE", pages, score: 0.9, outputs: ["pdf"] });
+  }
+
+  it("shows progress, keeps the job, and shows the new format when done", () => {
+    let s = finished();
+    expect(s.jobOutputs).toEqual(["pdf"]);
+    s = reducer(s, { type: "SET_VIEW", view: "original" });
+    s = reducer(s, { type: "ADD_FORMAT_START", format: "docx_fixed" });
+    expect(s.phase).toBe("converting");
+    expect(s.jobId).toBe("j1");
+    expect(s.pages).toBe(pages); // the earlier result stays (Cancel only hides the progress)
+    expect(s.progress).toMatchObject({ rerun: true, adding: "docx_fixed", pages: 3 });
+    s = reducer(s, { type: "JOB_EVENT", event: { stage: 6, stage_name: "匯出", status: "start", progress: 0.8 } });
+    expect(s.progress.adding).toBe("docx_fixed");
+    s = reducer(s, { type: "JOB_DONE", pages, score: 0.9, outputs: ["pdf", "docx_fixed"], format: "docx_fixed" });
+    expect(s.phase).toBe("done");
+    expect(s.jobOutputs).toEqual(["pdf", "docx_fixed"]);
+    expect(s.jobFormat).toBe("docx_fixed");
+    expect(s.progress.adding).toBeNull();
+    expect(s.view).toBe("result");
+  });
+
+  it("goes back to the result when the server refuses the format", () => {
+    let s = reducer(finished(), { type: "ADD_FORMAT_START", format: "idml" });
+    s = reducer(s, { type: "ADD_FORMAT_CANCEL" });
+    expect(s.phase).toBe("done");
+    expect(s.jobFormat).toBe("pdf");
+    expect(s.progress.adding).toBeNull();
+  });
+
+  it("hides the progress like a correction re-run and keeps the format being added", () => {
+    let s = reducer(finished(), { type: "ADD_FORMAT_START", format: "docx_fixed" });
+    s = reducer(s, { type: "RERUN_HIDE" });
+    expect(s.phase).toBe("done");
+    expect(s.progress).toMatchObject({ background: true, adding: "docx_fixed" });
+  });
+
+  it("forgets the formats of the previous job on a new upload", () => {
+    let s = reducer(finished(), { type: "UPLOAD_START", format: "svg", hadOriginSize: false });
+    expect(s.jobOutputs).toEqual([]);
+    expect(s.jobSpec).toBeNull();
+  });
+});

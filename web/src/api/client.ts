@@ -11,6 +11,7 @@ import type {
   ImageKind,
   JobEvent,
   JobStatus,
+  LanInfo,
   PageElements,
   PageGeometry,
   PageInfo,
@@ -158,6 +159,20 @@ export function postCorrections(id: string, items: CorrectionIn[]): Promise<JobS
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(items),
   });
+}
+
+/** Add an output format to a job: the server only re-runs export and verify (no upload; corners and corrections are kept). */
+export function addOutput(id: string, format: string): Promise<JobStatus> {
+  return request<JobStatus>(`/api/jobs/${encodeURIComponent(id)}/outputs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ format }),
+  });
+}
+
+/** The address (and its QR code) phones on the same Wi-Fi can open. */
+export function getLan(): Promise<LanInfo> {
+  return request<LanInfo>("/api/lan");
 }
 
 export function postFeedback(id: string, fb: FeedbackIn): Promise<{ ok: boolean; id: string }> {

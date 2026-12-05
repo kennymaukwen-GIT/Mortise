@@ -1,4 +1,4 @@
-import { checkFile, mimeOf, shortName, sniff } from "./files";
+import { checkFile, mimeOf, pickerAccept, shortName, sniff } from "./files";
 
 const ACCEPTED = ["application/pdf", "image/png", "image/jpeg"];
 
@@ -32,5 +32,13 @@ describe("files", () => {
     expect(s.length).toBeLessThanOrEqual(20);
     expect(s.endsWith(".pdf")).toBe(true);
     expect(s).toContain("…");
+  });
+});
+
+describe("file picker", () => {
+  it("lists JPEG first and never HEIC, so iPhones hand over JPEG", () => {
+    expect(pickerAccept(["application/pdf", "image/png", "image/jpeg"])).toBe("image/jpeg,application/pdf,image/png,.jpg,.jpeg,.png,.pdf");
+    expect(pickerAccept(["image/heic", "image/png", "image/jpeg", "image/heif"]).split(",")[0]).toBe("image/jpeg");
+    expect(pickerAccept(["image/heic", "image/jpeg"])).not.toMatch(/heic|heif/);
   });
 });

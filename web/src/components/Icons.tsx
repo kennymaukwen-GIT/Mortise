@@ -128,6 +128,12 @@ export const User = (p: P) => (
     <path d="M5.5 19c1.2-3 3.7-4.5 6.5-4.5s5.3 1.5 6.5 4.5" />
   </svg>
 );
+export const Camera = (p: P) => (
+  <svg {...base(p)} strokeWidth={1.6}>
+    <path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.3l1.4-2h5.6l1.4 2h2.3A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z" />
+    <circle cx="12" cy="12.8" r="3.3" />
+  </svg>
+);
 
 /** The Mortise mark: an organic black shape in a white rounded square (redrawn from the mockup). */
 export function Logo({ size = 36 }: { size?: number }) {

@@ -3,6 +3,9 @@
   mortise run 檔案 [-o 輸出目錄] [--job 工作目錄] [--size 297x210mm] [--format pptx]
   mortise correct 工作目錄 --stage 5 --field font_family --value Arial [--element 編號] [--page 1]
   mortise report 工作目錄
+  mortise serve [--lan] [--port 8000]      啟動網頁與 API；--lan 讓同一個 Wi-Fi 的手機也打得開（見 docs/mobile.md）
+
+也可以用 python -m mortise …（例如 python -m mortise serve --lan）。
 """
 
 from __future__ import annotations
@@ -78,7 +81,13 @@ def main(argv: list[str] | None = None) -> int:
     cor.add_argument("-o", "--out", type=Path)
     rep = sub.add_parser("report", help="顯示還原度報告")
     rep.add_argument("job", type=Path)
+    from . import serve
+
+    srv = sub.add_parser("serve", help="啟動網頁與 API（--lan：手機也打得開）")
+    serve.add_arguments(srv)
     args = parser.parse_args(argv)
+    if args.cmd == "serve":
+        return serve.run(args)
 
     def progress(e: dict) -> None:
         if e["status"] != "done":

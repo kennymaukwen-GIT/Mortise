@@ -2,9 +2,9 @@ import { useEffect, useId, useRef, useState, type Dispatch } from "react";
 import { downloadUrl } from "../api/client";
 import type { FormatInfo, PageSizePreset } from "../api/types";
 import { useI18n } from "../i18n/I18n";
-import { formatLabel, shortFormatLabel } from "../lib/catalog";
+import { formatLabel, formatName, shortFormatLabel } from "../lib/catalog";
 import { fmtMm, orient, ptToMm, SIZE_MAX_MM, SIZE_MIN_MM, type Orientation } from "../lib/units";
-import { blocks, effectiveOrientation, resolveOrigin, resolveTarget, sourceOrientation } from "../state/derive";
+import { blocks, canAddFormat, effectiveOrientation, resolveOrigin, resolveTarget, sourceOrientation } from "../state/derive";
 import { ratingFeedback } from "../state/feedback";
 import type { Action, State } from "../state/store";
 import type { FeedbackState } from "../state/useFeedback";
@@ -166,8 +166,15 @@ export function SettingsCard({ state, dispatch, formats, formatsError, presets, 
     (e.currentTarget.querySelector(`[data-orient="${o}"]`) as HTMLElement | null)?.focus();
   };
 
-  const convertDisabled = !hasFile || busy || !available.length;
+  // Same file and sizes, only the format differs: CONVERT adds the format to this job (nothing is uploaded again).
+  const addable = canAddFormat(state, presets);
+  const adds = addable && !state.jobOutputs.includes(s.format);
+  const ready = hasFile || addable;
+  const convertDisabled = !ready || busy || !available.length;
   const done = state.phase === "done" && !!state.jobId;
+  // Every format this job has made (the one on screen first); older jobs only know the format they were made in.
+  const shown = state.jobFormat ?? s.format;
+  const made = [shown, ...state.jobOutputs.filter((f) => f !== shown)];
 
   return (
     <div className="side">
@@ -328,8 +335,8 @@ export function SettingsCard({ state, dispatch, formats, formatsError, presets, 
           className={"convert-btn" + (busy ? " convert-btn--busy" : "")}
           aria-disabled={convertDisabled || undefined}
           disabled={busy}
-          title={!hasFile ? t("card.needFile") : undefined}
-          aria-describedby={!hasFile ? uid + "-need" : undefined}
+          title={!ready ? t("card.needFile") : undefined}
+          aria-describedby={!ready ? uid + "-need" : adds ? uid + "-add" : undefined}
           style={busy ? ({ "--pct": `${pct}%` } as React.CSSProperties) : undefined}
         >
           <span className="convert-btn__fill" aria-hidden="true" />
@@ -338,10 +345,15 @@ export function SettingsCard({ state, dispatch, formats, formatsError, presets, 
           </span>
           <ArrowCircle className="convert-btn__icon" size={28} />
         </button>
-        {!hasFile && (
+        {!ready && (
           <span id={uid + "-need"} className="visually-hidden">
             {t("card.needFile")}
           </span>
+        )}
+        {adds && !busy && (
+          <p className="card-hint" id={uid + "-add"} data-testid="add-format-hint">
+            {t("card.addHint", { format: formatName(s.format, formats, lang) })}
+          </p>
         )}
       </form>
 
@@ -359,9 +371,17 @@ export function SettingsCard({ state, dispatch, formats, formatsError, presets, 
             </p>
           )}
           <div className="result-card__actions">
-            <a className="btn btn--primary" href={downloadUrl(state.jobId!, state.jobFormat ?? s.format)} download>
-              {t("card.download")}
-            </a>
+            {made.map((f, i) => (
+              <a
+                key={f}
+                className={"btn " + (i === 0 ? "btn--primary" : "btn--outline")}
+                href={downloadUrl(state.jobId!, f)}
+                download
+                data-testid={"download-" + f}
+              >
+                {made.length > 1 ? t("card.downloadFormat", { format: formatName(f, formats, lang) }) : t("card.download")}
+              </a>
+            ))}
             <a className="btn btn--outline" href={downloadUrl(state.jobId!, "report")} download>
               {t("card.downloadReport")}
             </a>

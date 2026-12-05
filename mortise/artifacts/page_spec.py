@@ -49,6 +49,14 @@ class PageSpec(Model):
     dewarp_confidence: Optional[float] = None  # 攤平的信心值（0 到 1）；沒有嘗試攤平就留空
     glare_frac: Optional[float] = None  # 頁面上反光（過曝、看不到內容）的面積比例；沒有量就留空
     source_size: Optional[tuple[int, int]] = None  # 來源影像（照片套用 EXIF 方向後）的寬、高（像素）；PDF 留空
+    # ---- 照片的尺寸推斷（s2.size 照片路線追加；給前端顯示「這是推斷的、可以改」；PDF 與截圖留預設值）----
+    # 信心值在 page_width_pt.confidence；候選在 size_candidates（第一個的 verdict：snapped、ambiguous（幾個規格分不出來，先用這個）、
+    # near（最接近這個規格但沒套用）、nonstandard、assumed、user）
+    size_name: str = ""  # 吸附到的標準規格名稱（例如「A4 直」）；非標準尺寸、使用者填的尺寸留空
+    size_basis: str = ""  # 尺寸怎麼來的：user（使用者填的）、standard（長寬比符合標準規格，已吸附）、measured（非標準：長寬比照量的，大小是推估）、assumed（找不到紙，假設的）
+    size_inferred: bool = False  # 尺寸是推斷的（不是使用者填的、也不是檔案內建的）：介面應提示可以改
+    measured_aspect_ratio: Optional[float] = None  # 吸附或改成使用者尺寸之前量到的長寬比（高 ÷ 寬）
+    measured_aspect_error: Optional[float] = None  # 量到的長寬比的相對誤差（1σ，大部分情況；無單位）
 
     @property
     def page_height_pt(self) -> float:

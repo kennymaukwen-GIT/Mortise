@@ -9,4 +9,4 @@ try {
 } catch {
   pw = require("playwright-core");
 }
-export const { chromium } = pw;
+export const { chromium, devices } = pw;

@@ -349,13 +349,14 @@ def _tables(elements: ElementList, lines: list[TextLine], spec: PageSpec, c: dic
             mine.sort(key=lambda ln: (round(ln.baseline[0].y, 4), ln.baseline[0].x))
             used.update(ln.id for ln in mine)
             pids = []
-            for g in _cell_groups(mine):
+            pad = min((ln.quad.bbox[0] for ln in mine), default=l) - l
+            for g, pitch_hint in _cell_groups(mine, rr - pad if reg.ruled else None):
                 pq = union_quad([ln.quad for ln in g])
                 inner = [b2.baseline[0].y - b1.baseline[0].y for b1, b2 in zip(g, g[1:])]
                 pid = make_element_id(spec.page_index, "par", pq, g[0].id)
                 pars.append(Paragraph(
                     id=pid, line_ids=[ln.id for ln in g], quad=pq, alignment=_cell_alignment(g, q, tol),
-                    role=measured(Role.BODY, 0.6, Provenance.INFERRED, step), line_pitch=statistics.median(inner) if inner else None,
+                    role=measured(Role.BODY, 0.6, Provenance.INFERRED, step), line_pitch=statistics.median(inner) if inner else pitch_hint,
                     joiners=[_joiner(a.text, b2.text) for a, b2 in zip(g, g[1:])],
                 ))
                 pids.append(pid)
@@ -449,18 +450,35 @@ def _sentences_cross_rows(reg, lines: list[TextLine], fill_min: float = 0.85) ->
     return count, best
 
 
-def _cell_groups(lines: list[TextLine]) -> list[list[TextLine]]:
-    """儲存格內的行 → 段落：行距明顯變大、或字級改變就分段。"""
+def _cell_groups(lines: list[TextLine], right_limit: float | None = None) -> list[tuple[list[TextLine], float | None]]:
+    """儲存格內的行 → 段落：行距明顯變大、字級改變、或硬換行（上一行放得下下一行的第一個詞卻沒放）就分段。
+    回傳（段落的行、行距提示）：因為硬換行才分開的單行段落，行距提示是它和上下行的行距（同 text_flow 的做法），其餘是 None。
+
+    為什麼要看硬換行：儲存格裡一行一行各自獨立的字（課表的「1」「8 Oct」、清單、地址），併成一段交給輸出器重新折行，
+    會把下一行的字拉上來、斷行位置和原圖不同，多出來的行就疊到下一列。
+    判斷和一般段落相同：右邊剩下的空間放得下下一行的第一個詞再多 0.3 個字寬，就是硬換行。
+    剩下的空間量到這一格最長那一行的右緣；有框線的格子另給 right_limit（格子右框線往內退和左邊一樣的留白），取兩者較右的：
+    格子裡會自動折行的字一定排到格子的可用寬度才折，最長的一行若離右框線還很遠，比它短的行更不是被迫換行
+    （實測：原生課表「shed seed pruning」右邊還空 72 pt，下一行的第一個詞「harvest」只要 26 pt）。"""
     groups: list[list[TextLine]] = []
+    hard: list[float] = []  # 硬換行處的行距
+    split: set[int] = set()  # 因為硬換行才分出來的段落（序號），以及它前面那一段
+    right = max([ln.quad.bbox[2] for ln in lines] + ([right_limit] if right_limit is not None else []), default=0.0)
     for ln in lines:
         if groups:
             prev = groups[-1][-1]
             pitch = ln.baseline[0].y - prev.baseline[0].y
             if 0 < pitch <= 1.6 * max(prev.font_size, ln.font_size) and abs(ln.font_size - prev.font_size) <= 0.05 * prev.font_size:
+                if right - prev.quad.bbox[2] > _first_token_width(ln) + 0.3 * ln.font_size:
+                    hard.append(pitch)
+                    split.update((len(groups) - 1, len(groups)))
+                    groups.append([ln])
+                    continue
                 groups[-1].append(ln)
                 continue
         groups.append([ln])
-    return groups
+    hint = statistics.median(hard) if hard else None
+    return [(g, hint if i in split and len(g) == 1 else None) for i, g in enumerate(groups)]
 
 
 def _cell_alignment(lines: list[TextLine], cell: Quad, tol: float):

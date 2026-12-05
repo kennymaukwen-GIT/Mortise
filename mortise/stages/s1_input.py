@@ -38,7 +38,46 @@ def _sniff(data: bytes) -> str:
         return "image/png"
     if head.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
-    raise InputError("不支援的檔案類型。目前接受 PDF、PNG、JPEG。")
+    raise InputError(known_unsupported(head) or "不支援的檔案類型。目前接受 PDF、PNG、JPEG。")
+
+
+# HEIF 家族（ISO BMFF 容器）的品牌：檔頭第 4～8 個位元組是 "ftyp"，後面是主品牌與相容品牌（每個 4 個字元）
+_HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1"}
+_AVIF_BRANDS = {b"avif", b"avis"}
+
+HEIC_MESSAGE = ("這是 iPhone 預設的 HEIC 照片格式，目前還不能直接處理，請先轉成 JPEG 再上傳。"
+                "最簡單的做法：在網頁上用「拍照」或「選擇檔案」上傳，瀏覽器能轉的話會自動轉成 JPEG；"
+                "或在 iPhone 的「設定」>「相機」>「格式」選「最相容」，之後拍的照片就是 JPEG。"
+                "已經拍好的照片可以在 Mac 用「預覽程式」打開，再「輸出」成 JPEG。")
+AVIF_MESSAGE = "這是 AVIF 影像格式，目前還不能直接處理，請先轉成 JPEG 或 PNG 再上傳。"
+
+
+def heif_brand(head: bytes) -> Optional[str]:
+    """檔頭是 HEIF 家族（HEIC、AVIF）就回傳 "heic" 或 "avif"，否則 None。只看內容，不看副檔名。"""
+    if len(head) < 16 or head[4:8] != b"ftyp":
+        return None
+    size = int.from_bytes(head[0:4], "big")
+    end = min(len(head), size if 16 <= size <= 4096 else 64)
+    major = head[8:12]
+    brands = {major} | {head[i:i + 4] for i in range(16, end - 3, 4)}
+    # mif1、msf1 是 HEIF 的通用品牌，HEIC 與 AVIF 都會帶：先看主品牌，再看其他相容品牌
+    if major in _AVIF_BRANDS or (brands & _AVIF_BRANDS and not brands & (_HEIC_BRANDS - {b"mif1", b"msf1"})):
+        return "avif"
+    if brands & _HEIC_BRANDS:
+        return "heic"
+    return None
+
+
+def known_unsupported(head: bytes) -> Optional[str]:
+    """認得、但目前不收的格式 → 給使用者看的白話說明（HEIC、AVIF）；其他回傳 None。
+    API 收到上傳時先用它檢查，直接回 422，不必建立工作再失敗。
+    HEIC 的解碼器（libheif 加 libde265 是 LGPL，pillow-heif 的二進位輪檔另含 GPL 的 x265）還沒決定要不要加，見 docs/mobile.md。"""
+    kind = heif_brand(head)
+    if kind == "heic":
+        return HEIC_MESSAGE
+    if kind == "avif":
+        return AVIF_MESSAGE
+    return None
 
 
 def run(path: Path, filename: str, intent: Intent, cfg: Config, store: Store) -> SourceDoc:

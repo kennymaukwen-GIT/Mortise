@@ -30,6 +30,17 @@ export function checkFile(file: { name: string; type: string; size: number }, ac
   return { ok: true, kind: mime === "application/pdf" ? "pdf" : "image", mime };
 }
 
+/**
+ * The file picker's `accept` list: JPEG first and no HEIC. iPhones then hand over photos from the library as JPEG
+ * (iOS converts HEIC to the first listed image type; listing HEIC keeps HEIC). Reported in WebKit bug reports and
+ * not yet checked on a real iPhone here: see docs/mobile.md. HEIC that still arrives is converted in lib/imagePrep.ts.
+ */
+export function pickerAccept(accepted: string[]): string {
+  const mimes = accepted.filter((m) => !/^image\/hei[cf]/i.test(m));
+  const ordered = [...mimes.filter((m) => m === "image/jpeg"), ...mimes.filter((m) => m !== "image/jpeg")];
+  return [...new Set([...ordered, ".jpg", ".jpeg", ".png", ".pdf"])].join(",");
+}
+
 /** Sniff the first bytes so a renamed file is caught before upload. */
 export async function sniff(file: Blob): Promise<"pdf" | "png" | "jpeg" | null> {
   const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer());

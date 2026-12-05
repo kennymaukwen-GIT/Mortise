@@ -233,6 +233,7 @@ DEFAULT_PARAMS: dict = {
     "focal_prior_fracs": (0.45, 0.6, 1.0),  # 焦距先驗（佔對角線）：下限、典型、上限（手機主鏡頭等效 26 mm 約 0.6）
     "side_ratio_sys_coef": 0.5,  # 邊長比的系統誤差係數：乘上對邊長度比的對數差
     "aspect_conf_scale": 0.02,  # 長寬比相對誤差為這個值時信心值是 0.5
+    "pp_shift_frac": 0.05,  # aspect_uncertainty：主點可能偏離影像中央的幅度（佔影像寬高；被裁切過的照片、截圖裡的照片）（初始值）
     # ---- 攤平 ----
     "rectify_interp": "linear",  # 內插："linear" 或 "cubic"
     "max_output_side": 12000,  # 攤平輸出長邊上限（像素）
@@ -1681,6 +1682,58 @@ def estimate_aspect(corners: np.ndarray, image_size: tuple[int, int], corner_err
     spread = max([abs(e - a_mid) for e in ends] + [0.0]) / 2.0
     err = float(math.sqrt(spread**2 + (np.std(vals) if len(vals) > 3 else 0.0) ** 2))
     return Estimate(a_mid, err, conf_of(err / a_mid)), "focal_prior", None
+
+
+def focal_from_35mm(f35: Optional[float], image_size: tuple[int, int]) -> Optional[float]:
+    """照片 EXIF 的「35mm 等效焦距」（FocalLengthIn35mmFilm，mm）→ 這張影像的焦距（像素）。
+    35mm 等效是以對角線定義的：全片幅底片的對角線 43.27 mm 對到影像的對角線，所以縮放過的照片照樣成立，
+    只有被裁切過的照片不成立（上游要自己判斷）。手機主鏡頭多半是 23 到 28 mm，2 倍長焦約 48 到 52 mm。"""
+    try:
+        f = float(f35 or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if not (f > 0 and math.isfinite(f)):
+        return None
+    w, h = image_size
+    return f / 43.27 * math.hypot(float(w), float(h))
+
+
+def aspect_uncertainty(corners: np.ndarray, image_size: tuple[int, int], focal_px: Optional[float] = None, params: dict | None = None) -> dict:
+    """長寬比對「主點位置」與「焦距」兩個假設有多敏感（給尺寸判斷估誠實的誤差用；不改 estimate_aspect 的結果）。
+
+    estimate_aspect 假設主點在影像正中央：手機原始照片成立，但照片被裁切過、或是「截圖裡的照片」時主點不在中央，
+    透視反推的長寬比會偏（合成的「已知焦距、主點在中央」照片誤差 < 0.5%，主點偏 5% 時同一張照片偏 1 到 3%）。
+    回傳 {"pp": 主點在 x、y 各偏 ±pp_shift_frac × 影像寬高時長寬比的最大相對變化,
+          "focal": 焦距在 focal_prior_fracs（佔對角線）範圍內變動時長寬比的最大相對變化（給了 focal_px 時為 0）,
+          "value": 主點在中央時的長寬比（解不出來為 None）}。
+    相對變化是 |ln(a′ ÷ a)|，無單位。"""
+    p = _p(params)
+    w, h = image_size
+    c = np.asarray(corners, dtype=np.float64)
+    diag = math.hypot(w, h)
+    f_use = float(focal_px) if focal_px else None
+    a0, f0, _ = _aspect_core(c, w, h, f_use)
+    if a0 is None:
+        lo, mid, hi = p["focal_prior_fracs"]
+        f_use = mid * diag
+        a0, f0, _ = _aspect_core(c, w, h, f_use)
+    if a0 is None:
+        return {"pp": 0.0, "focal": 0.0, "value": None}
+    if f_use is None and f0 is not None and not (p["focal_min_frac"] * diag <= f0 <= p["focal_max_frac"] * diag):
+        f_use = p["focal_prior_fracs"][1] * diag  # 解出的焦距不合理：主點偏移時改用典型焦距評估
+    d = float(p["pp_shift_frac"])
+    pp = 0.0
+    for dx, dy in ((d * w, 0.0), (-d * w, 0.0), (0.0, d * h), (0.0, -d * h)):
+        a1, _, _ = _aspect_core(c - np.array([dx, dy]), w, h, f_use if f_use is not None else f0)
+        if a1 is not None and a1 > 0:
+            pp = max(pp, abs(math.log(a1 / a0)))
+    foc = 0.0
+    if not focal_px:
+        for fr in p["focal_prior_fracs"]:
+            a1, _, _ = _aspect_core(c, w, h, fr * diag)
+            if a1 is not None and a1 > 0:
+                foc = max(foc, abs(math.log(a1 / a0)))
+    return {"pp": float(pp), "focal": float(foc), "value": float(a0)}
 
 
 # ============================================================ 公開介面

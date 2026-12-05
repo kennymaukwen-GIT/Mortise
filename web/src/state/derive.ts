@@ -2,7 +2,7 @@
 import type { IntentJson, PageInfo, PageSizePreset } from "../api/types";
 import type { LocalDoc } from "../lib/localDoc";
 import { checkPair, fmtMm, orient, orientationOf, ptToMm, toMm, type Orientation, type PairCheck } from "../lib/units";
-import type { Settings } from "./store";
+import type { Settings, State } from "./store";
 
 export function isSlidePreset(p: PageSizePreset): boolean {
   return p.width_mm > p.height_mm || /slide/i.test(p.id) || /slide/i.test(p.label);
@@ -98,4 +98,49 @@ export function settingsFromIntent(intent: IntentJson | null | undefined, preset
   const p = presets.find((x) => (near(x.width_mm, tw) && near(x.height_mm, th)) || (near(x.width_mm, th) && near(x.height_mm, tw)));
   if (p) return { ...out, sizeMode: "preset", presetId: p.id, targetW: "", targetH: "", orientation: orientationOf(tw, th) };
   return { ...out, sizeMode: "custom", presetId: null, targetW: fmtMm(tw), targetH: fmtMm(th), orientation: null };
+}
+
+/** Original size and output size a job was made with (mm, rounded to 0.01), null when not given. */
+export interface JobSpec {
+  origin: [number, number] | null;
+  target: [number, number] | null;
+}
+
+/** The spec CONVERT would send for these settings, or null when a size is not valid yet. */
+export function specOf(settings: Settings, presets: PageSizePreset[], src: Orientation | null): JobSpec | null {
+  const origin = resolveOrigin(settings);
+  const target = resolveTarget(settings, presets, src);
+  if (blocks(origin) || blocks(target)) return null;
+  return {
+    origin: origin.kind === "ok" ? [round2(origin.width), round2(origin.height)] : null,
+    target: target.kind === "ok" ? [round2(target.width), round2(target.height)] : null,
+  };
+}
+
+/** The spec of a job from its intent (reopened jobs, or after a reload). */
+export function specFromIntent(intent: IntentJson | null | undefined): JobSpec {
+  const mm = (s: { width: number; height: number; unit: string } | null | undefined): [number, number] | null => {
+    if (!s) return null;
+    const w = toMm(s.width, s.unit);
+    const h = toMm(s.height, s.unit);
+    return w != null && h != null ? [round2(w), round2(h)] : null;
+  };
+  return { origin: mm(intent?.known_size), target: mm(intent?.target_size) };
+}
+
+export function sameSpec(a: JobSpec | null, b: JobSpec | null): boolean {
+  if (!a || !b) return false;
+  const pair = (x: [number, number] | null, y: [number, number] | null) =>
+    x === null || y === null ? x === y : Math.abs(x[0] - y[0]) < 0.05 && Math.abs(x[1] - y[1]) < 0.05;
+  return pair(a.origin, b.origin) && pair(a.target, b.target);
+}
+
+/**
+ * The job on screen can simply get another output format: same file, same original size and output size, only the
+ * format differs (or is already made). Then CONVERT adds the format to the job (export and verify only) instead of
+ * uploading again, so the paper corners and corrections are kept.
+ */
+export function canAddFormat(s: State, presets: PageSizePreset[]): boolean {
+  if (!s.jobId || !s.jobSpec || (s.phase !== "done" && s.phase !== "loaded")) return false;
+  return sameSpec(specOf(s.settings, presets, sourceOrientation(s.doc, s.pages)), s.jobSpec);
 }

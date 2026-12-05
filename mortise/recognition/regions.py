@@ -204,7 +204,21 @@ DEFAULT_PARAMS: dict = {
     "table_gap_join_k": 3.0,  # 共線斷線的接合間隙＝k·線粗（倍，至少 3 px）
     "table_pos_tol_px": 3.0,  # 判定交叉、合併同位置格線的容許偏差（像素）
     "table_min_cells": 2,  # 有框表格至少幾格（格）
-    "table_rule_only_min": 3,  # 只有橫線的三線表至少幾條（條）
+    "table_rule_only_min": 3,  # （已不使用：只有橫線、沒有直線的不做成有框表格，見 _detect_ruled_tables；留著讓舊設定檔仍可讀）
+    "table_local_contrast": True,  # 另用「局部對比」找格線（不靠背景模型；陰影、光照不均下的格線，以及被文字遮罩蓋到的格線都找得回來）
+    "table_dark_bg_luma": 110.0,  # 頁面底色亮度（0–255）低於此值時找比周圍亮的線（深色投影片的淺色格線），否則找比周圍暗的線（初始值）
+    "table_band_busy_max": 0.35,  # 局部對比找到的線，兩側一帶（扣掉文字）也有局部對比的像素不能超過這個比例：照片、紋理裡的線不算（比例）
+    # （初始值；實測：翻拍表格的真格線（含陰影裡的）兩側最多 0.28；合成雜訊照片裡被當成線的邊緣至少 0.45）
+    "table_band_busy_relaxed": 0.45,  # 兩側忙碌比例超過 table_band_busy_max、但不超過這個值的線，穿過至少 table_rule_cross_min 條已算數的垂直格線也算（比例）
+    # （初始值；實測：模糊翻拍、OCR 漏認大半的 7 欄表，內部橫線 0.39–0.42；同一張照片裡字連成的假線 0.47 以上；合成雜訊照片的假邊緣至少 0.45）
+    "table_min_int_density": 0.35,  # 網格交點少於「橫線數 × 直線數」的這個比例時，拿掉只蓋住表格一小段的線再檢查（比例；初始值，依據見 _detect_ruled_tables）
+    "table_min_line_cover": 0.25,  # 上面那種情況下，一條線至少要蓋住表格寬（高）的這個比例才留下（比例；初始值）
+    "table_band_busy_span": 0.75,  # 第三段門檻：兩側再吵（不超過這個值）的線，穿過至少 table_rule_cross_min 條、而且兩頭剛好停在穿過的格線上也算（比例；初始值，
+    # 實測：模糊翻拍、每格三行字而 OCR 只認出一部分的課表，列線兩側 0.45–0.52；字連成的假線至少有一頭停在格子中間）
+    "table_rule_cross_min": 3,  # 上面那種線至少要穿過幾條已算數的垂直格線（條；初始值：一格的兩邊加一條內部線）
+    "table_glyph_pad_px": 2.0,  # 文字框外擴這麼多像素（另與半個格線粗上限取大者）再判斷長直線是不是字的筆畫（像素；初始值）
+    "table_rule_outside_rel": 0.35,  # 局部對比找到的長直線，至少要有這個比例的 Lmin（另與 3 倍外擴取大者）不在任何文字框裡才算格線；
+    # （初始值）穿過文字的格線在格子之間、表格外框附近一定露出一段（實測左邊直線露出 24.7 px），字的筆畫只比文字框長出一兩個像素
     # ---------------- 無框線表格（text_quads） ----------------
     "bl_row_tol": 0.5,  # 同一列的 y 中心容許差（倍字高）
     "bl_row_gap_max": 2.5,  # 相鄰列的最大垂直間距（倍字高）
@@ -1855,17 +1869,227 @@ def _cluster_pos(vals, tol):
     return [float(np.mean(g)) for g in groups]
 
 
+def _rule_maps(img: np.ndarray, unknown: np.ndarray, text_quads, P: dict, bg_luma: float, sigma: float, fg: Optional[np.ndarray] = None) -> dict:
+    """局部對比格線圖（照片用；截圖與掃描也一樣適用）。回傳 {"h": (遮罩, 對比), "v": (遮罩, 對比)}；
+    給了 fg（與背景模型比出來的前景）時另回傳 "fg_h"、"fg_v"：前景裡的長直線經過同樣的檢查（步驟 3、4）之後留下的部分。
+
+    原本的格線來自「與背景模型的差」：照片上有陰影、光照不均時，背景模型把一整片暗處都當成前景，
+    格線混在那一大片裡被當成太粗而丟掉（實測：合成照片右側陰影裡的 11 條橫線全部不見，14 列的表只剩 3 列）；
+    文字遮罩又會把貼著字的格線一起擦掉（實測：儲存格的字從左邊格線開始，左邊整條直線被切成短段，少了一整欄）。
+    這裡不靠背景模型、也不擦字：
+      1. 對比：橫線用「直向閉運算（長度 k，比線粗）− 原圖」，在每個像素量它比上下兩側暗多少（深色底的頁面反過來量亮多少）；
+         整片陰影、漸層、邊緣都沒有對比，只有比 k 細的暗線（格線與字的筆畫）有。
+      2. 超過門檻（與前景門檻相同）後，用長度 Lmin 的線形開運算只留長直線（字的筆畫短，大多在這裡去掉）。
+      3. 幾乎整條都在文字框裡的長直線（大字的「一」、底線、模糊後連在一起的一排小字）是字的一部分，不算；
+         有一段露在所有文字框外面的才是格線（格線穿過文字框，在格子之間一定會露出來）。
+      4. 線的兩側一帶（扣掉文字）要安靜：照片、紋理、雜訊裡到處都有細暗線，旁邊一樣吵，不會變成格線。
+         兩段門檻：兩側忙碌比例不超過 table_band_busy_max 的直接算；超過但不超過 table_band_busy_relaxed 的，
+         要穿過至少 table_rule_cross_min 條已經算數的垂直格線才算（見下方說明）。
+      5. 交叉處補起來再找一次（見下方說明）。
+      6. 前景（背景模型）找到的長直線也要過步驟 3、4：模糊照片上 OCR 沒認出來的字，筆畫在前景裡連成一條條短直線，
+         碰到局部對比找到的列線就會被當成格線（實測：模糊到 OCR 只認出 1 行的會員名單，生出 17 列 × 39 欄的假格線）。"""
+    H, W = img.shape[:2]
+    Lmin = int(max(float(P["table_min_line_px"]), float(P["table_min_line_rel"]) * W))
+    max_th = max(float(P["table_max_thick_px"]), float(P["table_max_thick_rel"]) * W)
+    k = int(2 * math.ceil(max_th) + 5) | 1
+    thr = max(float(P["fg_min_diff"]), float(P["fg_noise_k"]) * sigma * math.sqrt(3.0))
+    dark = bg_luma >= float(P["table_dark_bg_luma"])
+    pad = max(float(P["table_glyph_pad_px"]), 0.5 * max_th)
+    out_min = max(3.0 * pad, float(P["table_rule_outside_rel"]) * Lmin)
+    boxes = np.array([np.r_[np.asarray(q, np.float64).reshape(4, 2).min(0) - pad, np.asarray(q, np.float64).reshape(4, 2).max(0) + pad]
+                      for q in (text_quads or [])], np.float64).reshape(-1, 4)
+
+    def outside(a0: float, a1: float, c: float, horizontal: bool) -> float:
+        """線段 [a0, a1]（位置 c）有多長不在任何文字框裡（像素）。"""
+        if not len(boxes):
+            return a1 - a0
+        if horizontal:
+            hit = boxes[(boxes[:, 1] <= c) & (boxes[:, 3] >= c) & (boxes[:, 2] > a0) & (boxes[:, 0] < a1)][:, [0, 2]]
+        else:
+            hit = boxes[(boxes[:, 0] <= c) & (boxes[:, 2] >= c) & (boxes[:, 3] > a0) & (boxes[:, 1] < a1)][:, [1, 3]]
+        covered, end = 0.0, a0
+        for lo, hi in sorted(map(tuple, np.clip(hit, a0, a1))):
+            if hi > end:
+                covered += hi - max(lo, end)
+                end = hi
+        return (a1 - a0) - covered
+    known = cv2.integral((~unknown).astype(np.float64))
+
+    def band(integ, x0, y0, x1, y1) -> float:
+        x0, y0, x1, y1 = max(0, int(x0)), max(0, int(y0)), min(W, int(x1)), min(H, int(y1))
+        if x1 <= x0 or y1 <= y0:
+            return 0.0
+        return float(integ[y1, x1] - integ[y0, x1] - integ[y1, x0] + integ[y0, x0])
+
+    resp_of, hot_of, line_of = {}, {}, {}
+    for name, horizontal in (("h", True), ("v", False)):
+        ker = cv2.getStructuringElement(cv2.MORPH_RECT, (1, k) if horizontal else (k, 1))
+        if dark:
+            resp = cv2.morphologyEx(img, cv2.MORPH_CLOSE, ker) - img
+        else:
+            resp = img - cv2.morphologyEx(img, cv2.MORPH_OPEN, ker)
+        resp_of[name] = np.linalg.norm(np.maximum(resp, 0.0), axis=2).astype(np.float32)
+        hot_of[name] = resp_of[name] > thr
+        line_of[name] = cv2.getStructuringElement(cv2.MORPH_RECT, (Lmin, 1) if horizontal else (1, Lmin))
+    busy_of = {name: cv2.integral((hot_of[name] & ~unknown).astype(np.float64)) for name in hot_of}
+    g = int(math.ceil(max_th)) + 1
+
+    op_of = {name: cv2.morphologyEx(hot_of[name].astype(np.uint8), cv2.MORPH_OPEN, line_of[name]) for name in hot_of}
+    dbg = P.get("_debug_rules")
+    hot_near = {name: cv2.dilate(hot_of[name].astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) for name in hot_of} if isinstance(dbg, list) else {}
+
+    busy_max, busy_relaxed = float(P["table_band_busy_max"]), float(P.get("table_band_busy_relaxed", P["table_band_busy_max"]))
+    busy_span = max(busy_relaxed, float(P.get("table_band_busy_span", busy_relaxed)))
+    cross_min = int(P.get("table_rule_cross_min", 3))
+    gk = int(2 * math.ceil(max_th) + 3)
+
+    def crossings(cross: np.ndarray, horizontal: bool):
+        """已經算數的另一個方向的格線（遮罩）→（標記圖, 每個標記沿著候選線方向的位置）。交叉點兩邊的對比都是 0，先外擴 gk 再找交叉。"""
+        n, lab, _st, cen = cv2.connectedComponentsWithStats(cv2.dilate(cross.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_RECT, (gk, gk))), connectivity=8)
+        return lab, cen[:, 0 if horizontal else 1]
+
+    def rules(name: str, horizontal: bool, op: np.ndarray, cross: Optional[np.ndarray] = None, src: str = "lc") -> np.ndarray:
+        """長直線裡，露在文字框外夠長、兩側安靜的才留下（步驟 3、4）。
+        cross 是已經算數的另一個方向的格線：兩側稍吵（busy_max 到 busy_relaxed 之間）的線，穿過其中至少 cross_min 條也算。
+        模糊照片上 OCR 漏認的字會讓格線兩側變吵（實測：模糊翻拍的 7 欄表，內部橫線兩側 0.39–0.42，外框與直線 0.29–0.36；
+        字連成的假線 0.47 以上）；照片紋理、雜訊裡的線不會剛好穿過好幾條真的格線。
+        兩側更吵（不超過 busy_span）、或整條都在文字框裡的線，除了穿過至少 cross_min 條，還要兩頭剛好停在穿過的格線上才算
+        （第三段，見下面的說明）。"""
+        n, lab, st, _ = cv2.connectedComponentsWithStats(op, connectivity=8)
+        keep = np.zeros(n, bool)
+        clab = cpos = None
+        if cross is not None and busy_relaxed > busy_max and cross.any():
+            clab, cpos = crossings(cross, horizontal)
+        for c in range(1, n):
+            x, y, w, h, _a = st[c]
+            # 幾乎整條都在文字框裡：通常是字的筆畫（模糊讓筆畫比文字框長出一兩個像素）。有 cross 時先別丟：
+            # 文字框把整條列線框進去的格線（實測：翻拍文件的小表格，中間一條列線露在框外的只有交叉處幾個像素），
+            # 穿過好幾條已算數的直線、兩頭剛好停在格線上，下面第三段的條件照樣認得出來；字的筆畫穿不過好幾條直線。
+            free = (outside(x, x + w, y + h / 2, True) if horizontal else outside(y, y + h, x + w / 2, False)) >= out_min
+            if not free and clab is None:
+                continue
+            # 兩側一帶（扣掉文字）要安靜：真正的格線旁邊是空白的紙；照片、紋理、雜訊裡到處都有「細暗線」，旁邊也一樣吵
+            if horizontal:
+                rects = ((x, y - g - k, x + w, y - g), (x, y + h + g, x + w, y + h + g + k))
+            else:
+                rects = ((x - g - k, y, x - g, y + h), (x + w + g, y, x + w + g + k, y + h))
+            nk = sum(band(known, *r) for r in rects)
+            nb = sum(band(busy_of[name], *r) for r in rects)
+            busy = nb / nk if nk > 0 else 0.0
+            ok = free and busy <= busy_max
+            n_cross = 0
+            if not ok and clab is not None and busy <= busy_span:
+                ids = np.unique(clab[y : y + h, x : x + w][lab[y : y + h, x : x + w] == c])
+                pos = np.sort(cpos[ids[ids > 0]])
+                n_cross = int(len(pos) and 1 + np.count_nonzero(np.diff(pos) > gk))  # 同一條斷成幾段的線只算一條
+                if n_cross >= cross_min:
+                    if free and busy <= busy_relaxed:
+                        ok = True
+                    else:
+                        # 第三段（兩側更吵、或整條在文字框裡）：兩頭都剛好停在穿過的格線上（一條框線到另一條框線）才算。
+                        # 格子裡每行都有字、OCR 又沒認出來時，列線兩側全是字（實測：模糊翻拍的課表，每格三行字，列線兩側 0.45–0.52）；
+                        # 字連成的假線停在格子中間，至少有一頭超出最外面穿過的格線。
+                        lo, hi = (x, x + w) if horizontal else (y, y + h)
+                        ok = pos[0] - lo <= gk and hi - pos[-1] <= gk
+            if isinstance(dbg, list):  # 除錯／調參工具用：每條候選線兩側的忙碌比例
+                comp = lab[y : y + h, x : x + w] == c
+                sup = float(hot_near[name][y : y + h, x : x + w][comp].mean()) if comp.any() else 0.0
+                dbg.append({"dir": name, "src": src, "box": (int(x), int(y), int(w), int(h)), "busy": busy, "cross": n_cross, "ok": bool(ok), "sup": sup})
+            if ok:
+                keep[c] = True
+        return keep[lab]
+
+    first = {name: rules(name, horizontal, op_of[name]) for name, horizontal in (("h", True), ("v", False))}
+    # 5. 交叉處補起來再找一次：直線經過橫線時，橫向量的對比在交叉點是 0（上下都一樣暗），直線會被每一條橫線切成一格一格的短段；
+    #    短段若幾乎都在文字框裡就被當成字丟掉（實測：列高 44 px、文字框上下只離格線 4 px 時，左邊外框直線整條不見）。
+    #    只在第一輪找到的另一個方向的格線旁邊，把已經夠長（Lmin 以上）的直線段之間、沿線方向不到兩倍線粗的缺口補起來；
+    #    字的筆畫不夠長，不會被接起來。
+    #    兩側稍吵的線（步驟 4 的第二段門檻）也在這一輪起算：先只看第一輪找到的垂直格線，再用這一輪的結果重算，最多三輪
+    #    （外框與部分直線先算數，內部橫線靠穿過它們算數，再回頭讓兩側稍吵的直線靠穿過橫線算數）。
+    bridged = {}
+    for name, horizontal in (("h", True), ("v", False)):
+        op = op_of[name]
+        along = cv2.getStructuringElement(cv2.MORPH_RECT, (gk, 1) if horizontal else (1, gk))
+        near = cv2.dilate(first["v" if horizontal else "h"].astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_RECT, (gk, gk))).astype(bool)
+        bridged[name] = (op.astype(bool) | (cv2.morphologyEx(op, cv2.MORPH_CLOSE, along).astype(bool) & near)).astype(np.uint8)
+    cur = first
+    final: dict = {}
+    for _ in range(3):
+        final = {name: rules(name, horizontal, bridged[name], cur["v" if horizontal else "h"]) for name, horizontal in (("h", True), ("v", False))}
+        if all(np.array_equal(final[n], cur[n]) for n in final):
+            break
+        cur = final
+    out = {name: (final[name].astype(np.uint8), resp_of[name]) for name in final}
+    if fg is not None:
+        # 6. 前景裡的長直線：同樣要露在文字框外、兩側安靜（第二段門檻看上面找到的格線與前景裡第一段就算數的線）
+        fg8 = fg.astype(np.uint8)
+        fop = {name: cv2.morphologyEx(fg8, cv2.MORPH_OPEN, line_of[name]) for name in line_of}
+        f1 = {name: rules(name, horizontal, fop[name], src="fg") for name, horizontal in (("h", True), ("v", False))}
+        for name, horizontal in (("h", True), ("v", False)):
+            other = "v" if horizontal else "h"
+            out["fg_" + name] = rules(name, horizontal, fop[name], final[other] | f1[other], src="fg").astype(np.uint8)
+    return out
+
+
+def _line_cover(segs: list, lo: float, hi: float, tol: float) -> list[float]:
+    """每一段格線所在的那條線（同位置的線段合在一起）蓋住 [lo, hi] 的比例，依 segs 的順序回傳。"""
+    order = sorted(range(len(segs)), key=lambda i: segs[i]["pos"])
+    groups: list[list[int]] = []
+    for i in order:
+        if groups and segs[i]["pos"] - segs[groups[-1][-1]]["pos"] <= tol:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    out = [0.0] * len(segs)
+    span = max(hi - lo, _EPS)
+    for g in groups:
+        covered, end = 0.0, lo
+        for a0, a1 in sorted((max(lo, segs[i]["a0"]), min(hi, segs[i]["a1"])) for i in g):
+            if a1 > end:
+                covered += a1 - max(a0, end)
+                end = a1
+        for i in g:
+            out[i] = covered / span
+    return out
+
+
+def _claim(labs: list, ks) -> np.ndarray:
+    """表格認領的線段像素：ks 是（第幾張標記圖, 標記）。"""
+    out = np.zeros(labs[0].shape, bool)
+    for p, lab in enumerate(labs):
+        ids = [k for q, k in ks if q == p]
+        if ids:
+            out |= np.isin(lab, ids)
+    return out
+
+
 # 【替換點 D】有框表格偵測：可加表格偵測模型的候選框交叉驗證。
-def _detect_ruled_tables(fg: np.ndarray, diff: np.ndarray, P: dict, text_quads):
+def _detect_ruled_tables(fg: np.ndarray, diff: np.ndarray, P: dict, text_quads, rules: Optional[dict] = None):
+    """有框表格。fg、diff 是與背景模型比出來的前景與差值（擦掉文字後）；rules 是 _rule_maps 的局部對比格線圖（可省略）。
+    兩種來源的線段各自量位置與粗細，再一起合併共線斷線：同一條線兩邊都找到就併成一條。"""
     H, W = fg.shape
     Lmin = int(max(float(P["table_min_line_px"]), float(P["table_min_line_rel"]) * W))
     max_th = max(float(P["table_max_thick_px"]), float(P["table_max_thick_rel"]) * W)
     tol = float(P["table_pos_tol_px"])
-    fg8 = fg.astype(np.uint8)
-    hop = cv2.morphologyEx(fg8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (Lmin, 1)))
-    vop = cv2.morphologyEx(fg8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, Lmin)))
+    if rules is not None and "fg_h" in rules:  # 前景裡的長直線已經在 _rule_maps 過了「露在文字框外、兩側安靜」的檢查
+        hop, vop = rules["fg_h"], rules["fg_v"]
+    else:
+        fg8 = fg.astype(np.uint8)
+        hop = cv2.morphologyEx(fg8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (Lmin, 1)))
+        vop = cv2.morphologyEx(fg8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, Lmin)))
     hs, hlab = _line_segments(hop, diff, True, max_th)
     vs, vlab = _line_segments(vop, diff, False, max_th)
+    for s in hs + vs:
+        s["k"] = (0, s["k"])
+    hlabs, vlabs = [hlab], [vlab]
+    if rules is not None:
+        hs2, hlab2 = _line_segments(rules["h"][0], rules["h"][1], True, max_th)
+        vs2, vlab2 = _line_segments(rules["v"][0], rules["v"][1], False, max_th)
+        for s in hs2 + vs2:
+            s["k"] = (1, s["k"])
+        hs, vs = hs + hs2, vs + vs2
+        hlabs.append(hlab2)
+        vlabs.append(vlab2)
     hs = _merge_segments(hs, tol, float(P["table_gap_join_k"]))
     vs = _merge_segments(vs, tol, float(P["table_gap_join_k"]))
     nh, nv = len(hs), len(vs)
@@ -1895,6 +2119,39 @@ def _detect_ruled_tables(fg: np.ndarray, diff: np.ndarray, P: dict, text_quads):
         pk = max([x["peak"] for x in hh + vv] + [_EPS])
         hh = [x for x in hh if x["peak"] >= 0.4 * pk]  # 振鈴光暈、殘邊的對比遠低於真正的線
         vv = [x for x in vv if x["peak"] >= 0.4 * pk]
+        if hh and vv:
+            # 網格裡的每一條線至少要碰到兩條垂直的線（一格的上下或左右兩邊）；只碰到一條的短線是字的筆畫或雜點，
+            # 留著會多出一欄、一列（實測：表頭字的直筆畫碰到表頭下緣，多出兩欄）
+            def crosses(h, v) -> bool:
+                return h["a0"] - tol <= v["pos"] <= h["a1"] + tol and v["a0"] - tol <= h["pos"] <= v["a1"] + tol
+
+            def prune(hh, vv):
+                for _ in range(4):
+                    h2 = [h for h in hh if sum(crosses(h, v) for v in vv) >= 2]
+                    v2 = [v for v in vv if sum(crosses(h, v) for h in h2) >= 2]
+                    if len(h2) == len(hh) and len(v2) == len(vv):
+                        break
+                    hh, vv = h2, v2
+                return hh, vv
+
+            hh, vv = prune(hh, vv)
+            # 交點太稀的網格：真的格線多半穿過大部分垂直的線（實測各種翻拍、截圖、掃描的表格，交點至少是應有的 X 成；見 table_min_int_density），
+            # 交點不到這個比例時，只蓋住表格一小段（不到 table_min_line_cover）的線多半是模糊後連在一起的字
+            # （OCR 沒認出來、沒有文字框可以排除；實測：模糊到 OCR 只認出 1 行的會員名單，字連成 30 多條短直線，網格 17 列 × 38 欄、交點只有應有的 16%）。
+            # 拿掉再檢查一次；合併儲存格多的表格（表頭跨欄）交點仍然很密，不受影響。
+            for _ in range(2):
+                if not hh or not vv:
+                    break
+                n_hl, n_vl = len(_cluster_pos([h["pos"] for h in hh], tol)), len(_cluster_pos([v["pos"] for v in vv], tol))
+                if sum(crosses(h, v) for h in hh for v in vv) >= float(P["table_min_int_density"]) * n_hl * n_vl:
+                    break
+                ch = _line_cover(hh, min(v["pos"] for v in vv), max(v["pos"] for v in vv), tol)
+                cv = _line_cover(vv, min(h["pos"] for h in hh), max(h["pos"] for h in hh), tol)
+                h2 = [h for h, f in zip(hh, ch) if f >= float(P["table_min_line_cover"])]
+                v2 = [v for v, f in zip(vv, cv) if f >= float(P["table_min_line_cover"])]
+                if len(h2) == len(hh) and len(v2) == len(vv):
+                    break
+                hh, vv = prune(h2, v2)
         n_int = sum(1 for h in hh for v in vv if h["a0"] - tol <= v["pos"] <= h["a1"] + tol and v["a0"] - tol <= h["pos"] <= v["a1"] + tol)
         hl = _cluster_pos([h["pos"] for h in hh], tol)
         vl = _cluster_pos([v["pos"] for v in vv], tol)
@@ -1902,26 +2159,19 @@ def _detect_ruled_tables(fg: np.ndarray, diff: np.ndarray, P: dict, text_quads):
         if len(hl) >= 2 and len(vl) >= 2 and (len(hl) - 1) * (len(vl) - 1) >= int(P["table_min_cells"]) and n_int >= 4:
             conf = float(np.clip(0.5 + 0.45 * n_int / max(len(hh) * len(vv), 1), 0.0, 0.95))
             ruled = True
-        elif not vv and len(hl) >= int(P["table_rule_only_min"]):
-            conf = 0.35
-            ruled = True
-            notes.append("只有橫線（三線表候選），欄位置未知")
-            if text_quads:
-                y0, y1 = min(hl), max(hl)
-                x0, x1 = min(h["a0"] for h in hh), max(h["a1"] for h in hh)
-                inside = sum(1 for q in text_quads if x0 <= np.mean(np.asarray(q)[:, 0]) <= x1 and y0 <= np.mean(np.asarray(q)[:, 1]) <= y1)
-                if inside >= 2 * (len(hl) - 1):
-                    conf = 0.5
-                else:
-                    continue
         else:
+            # 只有橫線、沒有直線（三線表，或只是幾條分隔線）：不在這裡做成有框表格。
+            # 有框表格要有欄的位置，光靠橫線給不出來；以前這裡回傳沒有直線的網格，③ 一取欄位置就出錯，整頁改以圖片輸出
+            # （實測：兩欄履歷照片的左欄分隔線湊滿三條橫線，文字 0 行）。
+            # 這些橫線留給後面當一般的線條；線之間的字如果真的排成表格，由無框表格偵測（_borderless_tables）依文字對齊找欄，
+            # 一般段落（兩欄版面、履歷的分段）則照原樣是文字。
             continue
         thk = max([h["th"] for h in hh] + [v["th"] for v in vv])
         x0 = min([h["a0"] for h in hh] + [v["pos"] - thk / 2 for v in vv])
         x1 = max([h["a1"] for h in hh] + [v["pos"] + thk / 2 for v in vv])
         y0 = min([h["pos"] - thk / 2 for h in hh] + [v["a0"] for v in vv])
         y1 = max([h["pos"] + thk / 2 for h in hh] + [v["a1"] for v in vv])
-        tpx = np.isin(hlab, [k for h in hh for k in h["ks"]]) | (np.isin(vlab, [k for v in vv for k in v["ks"]]) if vv else False)
+        tpx = _claim(hlabs, [k for h in hh for k in h["ks"]]) | (_claim(vlabs, [k for v in vv for k in v["ks"]]) if vv else False)
         tpx = _dilate(tpx, 1) & fg
         px |= tpx
         n_exp = len(hl) * max(len(vl), 1)
@@ -2217,7 +2467,11 @@ def _find_regions_impl(image, text_mask, P, text_quads):
     fg_raw = fg & (diff_raw > max(float(P["fg_min_diff"]), float(P["fg_noise_k"]) * sigma * math.sqrt(3)))
     if full_bleed:
         fg_raw = np.zeros((H, W), bool)  # 滿版照片上不找有框線的表格（照片的紋理會被當成格線）
-    tables, table_px = _detect_ruled_tables(fg_raw, diff_raw, P, text_quads)
+    rules = None
+    if not full_bleed and P.get("table_local_contrast", True):
+        bg_luma = float(np.median(pred.reshape(-1, 3) @ np.array([0.299, 0.587, 0.114], np.float32)))
+        rules = _rule_maps(img, unknown, text_quads, P, bg_luma, sigma, fg_raw)
+    tables, table_px = _detect_ruled_tables(fg_raw, diff_raw, P, text_quads, rules)
     table_px = _dilate(table_px, 1) & fg
     work = fg & ~_dilate(table_px, int(math.ceil(2 * s_fg)) + 1)
     # ---- 平坦區塊 ----
