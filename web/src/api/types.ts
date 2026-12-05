@@ -142,6 +142,19 @@ export interface PageInfo {
   measured_aspect_error?: number | null;
   /** Below this size confidence the user should confirm the size. */
   size_auto_accept?: number;
+  /** Photos: ask the user which size the paper is (the server decided; older servers leave it out). */
+  size_confirm?: boolean;
+  /** same_shape (several sizes share the paper's shape, a photo can't tell them apart) or low_confidence; empty when not asking. */
+  size_confirm_reason?: string;
+  /** Photos: the sizes to offer as buttons, most likely first (the first one is preselected). */
+  size_choices?: SizeChoice[];
+}
+
+export interface SizeChoice {
+  name: string;
+  width_pt: number;
+  height_pt: number;
+  confidence: number;
 }
 
 export interface SizeCandidate {

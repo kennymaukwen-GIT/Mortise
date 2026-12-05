@@ -165,13 +165,13 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
                 runs = _runs(p_lines, p.joiners, w, c, subs, doc_fonts)
                 if wrap:
                     indent = p.first_line_indent * w
-                    runs = _keep_breaks(runs, lambda: _runs(p_lines, p.joiners, w, c, subs, doc_fonts, snap=False), p_lines, p.joiners, box.w, indent, _slack_pt(c, w))
+                    runs = _keep_breaks(runs, lambda: _runs(p_lines, p.joiners, w, c, subs, doc_fonts, snap=False), box.w, indent, _slack_pt(c, w))
                 for r in runs:
                     sig = (r.font.family.value, r.size_pt.value, r.bold, r.italic, r.color.hex)
                     style_counter[sig] += len(r.text)
                     style_role.setdefault(sig, p.role.value)
                     color_counter[r.color.hex] += len(r.text)
-                spacing = _line_spacing(p_lines, p.line_pitch, runs, w, c, same)
+                spacing = _line_spacing(p_lines, p.line_pitch, runs, w, c, same, spec.working_image_size[0])
                 gap = tb.space_between[i] * w if i < len(tb.space_between) else 0.0
                 sps.append(
                     StyledParagraph(
@@ -655,7 +655,7 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
         else:
             v_align, margins = "top", [0.0, 0.0, 0.0, 0.0]
         for k, (sp, (p_lines, _, pitch)) in enumerate(zip(sps, par_src)):
-            sps[k] = sp.model_copy(update={"line_spacing": _line_spacing(p_lines, pitch, sp.runs, w, c, same)})
+            sps[k] = sp.model_copy(update={"line_spacing": _line_spacing(p_lines, pitch, sp.runs, w, c, same, (doc_fonts or {}).get("_page_px_w", 0.0))})
             for rn in sp.runs:
                 sig = (rn.font.family.value, rn.size_pt.value, rn.bold, rn.italic, rn.color.hex)
                 style_counter[sig] += len(rn.text)
@@ -939,6 +939,10 @@ def _snap_size(pt: float, c: dict, source: Measured, step: str, error_pt: float 
     tol = c["size_snap_tolerance_pt"]
     if source.source != Provenance.EXACT:
         tol = max(tol, c.get("size_snap_sigma", 1.5) * max(error_pt, 0.0))
+        # 量測值最多只吸附字級的這個比例：格點是固定的 pt，量測誤差卻跟著字級等比例；不設上限的話，
+        # 大頁面上幾乎每個值都會被吸到整數（最多改 0.5 pt），小頁面上又幾乎都不吸附，同一張照片只因頁面大小不同，
+        # 字級就差到 2～3%，行的長度、位置跟著變（實測：A4 照片 11.27 pt 的一段在原尺寸被吸到 11 pt，有一行被判成錯位）。
+        tol = min(tol, max(c["size_snap_tolerance_pt"], c.get("size_snap_max_rel", 1.0) * pt))
     for grid in (1.0, c["size_snap_step_pt"]):
         snapped = round(pt / grid) * grid
         if abs(snapped - pt) <= tol:
@@ -1118,7 +1122,11 @@ def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict) -> dict[i
                 bold = rel
         italic = r.italic.value
         out[id(r)] = (pt, err, family or "unknown", conf, bold, italic)
-    return out
+    # 定案成同一個字級的段，吸附時要用同一個容差，否則同一行的字可能一段吸到整數、一段保留原值（例如標題變成兩種字級、被當成兩層標題）
+    widest: dict[float, float] = {}
+    for v in out.values():
+        widest[round(v[0], 6)] = max(widest.get(round(v[0], 6), 0.0), v[1])
+    return {k: (v[0], widest[round(v[0], 6)], *v[2:]) for k, v in out.items()}
 
 
 def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: dict[str, str], doc_fonts: dict[str, str] | None = None, settled: dict | None = None, snap: bool = True) -> list[StyledRun]:
@@ -1153,7 +1161,8 @@ def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: di
                 chroma = (lab[1] ** 2 + lab[2] ** 2) ** 0.5
                 stroke_px = (r.stroke_ratio or 0.0) * r.font_size.value * (doc_fonts or {}).get("_page_px_w", 0)
                 thin = 0 < stroke_px < c.get("thin_stroke_px", 2.5)  # 筆畫太細：核心顏色會被模糊與反鋸齒沖淡，量到的灰不可信
-                small_on_paper = (doc_fonts or {}).get("_page_paper") and r.font_size.value * (doc_fonts or {}).get("_page_pt_w", 0) < c.get("paper_small_text_pt", 14)
+                # 「小字」看的是工作影像上的字高（像素），不是 pt：同一張照片換個頁面大小，筆畫的像素數不變
+                small_on_paper = (doc_fonts or {}).get("_page_paper") and r.font_size.value * (doc_fonts or {}).get("_page_px_w", 0) < c.get("paper_small_text_px", 23.0)
                 thin = thin or bool(small_on_paper)  # 白紙上的小字：照片解析度下筆畫只有一兩個像素，量到的灰多半是黑字被沖淡
                 if (thin or r.color.confidence < c.get("dark_text_conf", 0.6)) and chroma < 12 and lab[0] < c.get("dark_text_max_l", 60):
                     color = Color(r=0, g=0, b=0)  # 細筆畫被模糊沖淡的深灰：當成黑字
@@ -1173,6 +1182,7 @@ def _slack_pt(c: dict, page_w: float) -> float:
 
 
 _WRAP_EPS_PT = 0.05  # 與 ai_pdf 的 wrap_epsilon_pt 相同：斷行寬度的浮點容許誤差
+_BREAK_MARGIN = 0.0025  # 比較吸附前後的斷行時，框寬前後各放寬這個比例（400 pt 寬的框約 1 pt）
 _EM_CACHE: dict[tuple, float | None] = {}
 
 
@@ -1203,18 +1213,7 @@ def _wrap_starts(runs: list[StyledRun], width: float, indent: float) -> list[int
     return [a for a, _ in _break_lines(chars, width - indent, width, True)]
 
 
-def _source_starts(lines: list[TextLine], joiners: list[str]) -> list[int]:
-    """原圖每一行在接起來的段落文字裡從第幾個字開始（與 _runs 接字的方式相同：行首接上前一行的連接字）。"""
-    starts, pos = [], 0
-    for i, line in enumerate(lines):
-        if i > 0:
-            pos += len(joiners[i - 1]) if i - 1 < len(joiners) else 0
-        starts.append(pos)
-        pos += sum(len(r.text) for r in line.runs)
-    return starts
-
-
-def _keep_breaks(runs: list[StyledRun], unsnapped, lines: list[TextLine], joiners: list[str], width: float, indent: float, slack: float) -> list[StyledRun]:
+def _keep_breaks(runs: list[StyledRun], unsnapped, width: float, indent: float, slack: float) -> list[StyledRun]:
     """字級吸附不可以改變斷行。
 
     為什麼：吸附到整數或半點是為了讓使用者看到整齊的字級，本身不帶任何版面資訊；
@@ -1224,18 +1223,23 @@ def _keep_breaks(runs: list[StyledRun], unsnapped, lines: list[TextLine], joiner
     吸大時可能放不下，多折一行。往下吸附一樣會把字拉上來，所以唯一一定安全的做法是「不吸附」。
 
     做法：用成品字型在兩個寬度（PDF／SVG 的斷行寬度＝原框寬，以及 Word／PowerPoint 的框寬＝原框寬＋餘裕）各排一次，
-    吸附後的斷行與不吸附的不同、也不是原圖的斷行，就整段改回不吸附的字級。量不到字型時照舊吸附。
+    吸附後的斷行與不吸附的不同，就整段改回不吸附的字級。量不到字型時照舊吸附。
+    吸附後「碰巧」比較接近原圖斷行的情況也不採用：那只在某些頁面大小成立，會讓同一張照片的結果隨頁面大小跳動。
     unsnapped 是產生不吸附版本的函式（大多數段落用不到，省得每段都算兩次）。"""
     if not any(r.size_pt.source == Provenance.SNAPPED for r in runs):
         return runs
     raw = unsnapped()
-    src = _source_starts(lines, joiners)
     for bw in (width + _WRAP_EPS_PT, width + slack):
-        a, b = _wrap_starts(runs, bw, indent), _wrap_starts(raw, bw, indent)
-        if a is None or b is None:
+        b = _wrap_starts(raw, bw, indent)
+        if b is None:
             return runs
-        if a != b and a != src:
-            return raw
+        # 寬度前後各差 _BREAK_MARGIN 也要一樣：輸出器的字寬和這裡量的不一定分毫不差，只差 0.05 pt 就換行的情況不算「斷行相同」
+        for f in (1.0 - _BREAK_MARGIN, 1.0, 1.0 + _BREAK_MARGIN):
+            a = _wrap_starts(runs, bw * f, indent)
+            if a is None:
+                return runs
+            if a != b:
+                return raw
     return runs
 
 
@@ -1249,14 +1253,17 @@ def _same_color(a: Color, b: Color, source: Provenance) -> bool:
 # ---------- s5.paragraph ----------
 
 
-def _line_spacing(lines: list[TextLine], pitch: float | None, runs: list[StyledRun], w: float, c: dict, same_source: bool):
-    """行距：量得到基線間距才有意義。能整齊對上倍數就用倍數，否則用固定值（pt）。"""
+def _line_spacing(lines: list[TextLine], pitch: float | None, runs: list[StyledRun], w: float, c: dict, same_source: bool, px_w: float = 0.0):
+    """行距：量得到基線間距才有意義。能整齊對上倍數就用倍數，否則用固定值（pt）。
+    「行距一致」看的是工作影像上的像素（px_w 是工作影像寬度）：基線位置的量測誤差以像素計，與頁面大小無關；
+    沒有工作影像寬度時退回舊的 0.15 pt。"""
     step = f"{NAME}.paragraph@{VERSION}"
     if pitch is None or not runs:
         return None
     pitch_pt = pitch * w
     inner = [b.baseline[0].y - a.baseline[0].y for a, b in zip(lines, lines[1:])]
-    consistent = bool(inner) and (max(inner) - min(inner)) * w <= 0.15
+    spread = (max(inner) - min(inner)) if inner else 0.0
+    consistent = bool(inner) and (spread * px_w <= c.get("line_spacing_consistent_px", 0.3125) if px_w > 0 else spread * w <= 0.15)
     size = max(r.size_pt.value for r in runs)
     multiple = pitch_pt / (size * c["font_line_height"])
     if same_source and consistent:

@@ -71,6 +71,7 @@ from .docx_common import (
     eighth_pt,
     emu,
     empty_paragraph,
+    break_interval,
     finish_package,
     hard_breaks,
     image_descriptor,
@@ -128,6 +129,8 @@ DEFAULT_PARAMS = {
     "rule_max_gap_pt": 10.0,  # 線與段落字的下緣距離不超過這麼多（pt）才算「段落正下方」
     "single_line_margin_ratio": 0.02,  # 格子裡的單行字依最寬的常見字型量出寬度後，再多留這個比例（見 _FlowLayout._fit_single_lines）
     "wrap_right_slack_em": 0.3,  # 會換行的段落在格子裡的右縮排少這麼多個字（框寬是墨跡寬度，比排字的前進寬度窄一點）
+    "break_safe_width": True,  # 會換行、靠左的段落：可用寬度放在「不會提早折行」與「不會把下一個字拉上來」的中間（見 _FlowLayout._break_safe_right）
+    "wrap_margin_pt": 0.75,  # 模擬目標軟體換行時，可用寬度再扣掉的寬度（pt；同 docx_common.simulated_lines 的 margin_pt）
     "list_line_breaks": True,  # 像清單、被④併成一段的短行（例如側欄的技能）：項目之間寫強制換行（見 docx_common.list_breaks）
     "list_min_fill": 0.8,  # 框裡只有這一段時，推出來的最寬一行至少要有框寬的這個比例（框寬就是原圖最寬一行）
     "bottom_room": True,  # 每頁從新頁開始時，下邊界只留到頁尾為止（不貼著內容），讓目標軟體多出來的行高有地方放
@@ -1013,6 +1016,11 @@ class _FlowLayout:
                     size = max((r.size_pt.value for r in sp.runs), default=10.0) * self.s
                     rp = max(0.0, rp - self.params["wrap_right_slack_em"] * size)
             r_tw = twip(rp) if rp > 1.0 else 0
+            if (self.params["break_safe_width"] and it.obj.wrap and sp.align in (Align.LEFT, Align.JUSTIFY) and not _fixed_lines(sp)
+                    and not b.hanging_tw and b.numpr is None and not tails.get(k)):
+                safe = self._break_safe_right(it, sp, tr - tl - left, rp if r_tw else 0.0, latin)
+                if safe is not None:
+                    rp, r_tw = safe, twip(safe)
             for t in sorted(tails.get(k, []), key=lambda t: t.x0):
                 tsp = t.blocks[0].item
                 if tsp.align == Align.RIGHT or t.x1 >= it.x1 - 1.0:
@@ -1033,6 +1041,27 @@ class _FlowLayout:
         for fl in floats:
             self._float(fl, it, out[0], tl)
         return out
+
+    def _break_safe_right(self, it: _Item, sp, room: float, rp: float, latin: str) -> Optional[float]:
+        """會換行、靠左的段落：右縮排讓可用寬度落在「不會提早折行」與「不會把下一個字拉上來」的中間（同 docx_fixed._break_safe_width）。
+        room 是段落左縮排到格子（或文字區）右緣的寬度，rp 是目前的右縮排（都是 Word 的 pt）。
+        原圖的斷行用⑤的框寬扣掉多留的寬度來模擬（與 PDF、SVG 相同）；目前的可用寬度已經在中點以內就回傳 None（不改）。
+        為什麼：右縮排原本是「格子寬 − 框寬 − 0.3 個字」，下一個字只差一點點就放得進這一行時，換不換行取決於 Word 半點字級、
+        twip 的四捨五入，同一張照片換個頁面大小結果就跳（實測：投影片照片 Word 可重排的逐行分數 0.89 ↔ 0.62）。"""
+        ref = (it.x1 - it.x0) - self.params.get("box_slack_pt", 0.0) * self.s + 0.05
+        got = break_interval(sp, ref, self.ctx, latin)
+        if got is None:
+            return None
+        lo, hi = got
+        m = self.params["wrap_margin_pt"]
+        if hi == float("inf") or lo >= hi:
+            return None
+        mid = (lo + hi) / 2 + m
+        if room - rp <= mid + 0.01:
+            return None
+        self.ctx.degrade(it.id, "右縮排", f"下一個字只差 {hi + m - (room - rp):.2f} pt 就會被拉上一行：可用寬度從 {room - rp:.2f} 改成 {mid:.2f} pt"
+                         f"（放不下與被拉上來兩邊各留 {(hi - lo) / 2:.2f} pt）", False)
+        return room - mid
 
     def _float(self, b: _Item, a: _Item, anchor_p, tl: float) -> None:
         """真的蓋在別的元素上面：浮動物件，錨在被蓋住的元素的第一段，不文繞圖。"""
@@ -1382,6 +1411,7 @@ def _write_layout_page(writer: "BodyWriter", docx_doc, page: StyledPage, blocks:
 
 def export(doc: StyledDoc, basename: str, cfg: Config, store: Store) -> OutputFile:
     params = params_from(cfg, DEFAULT_PARAMS, "docx_flow")
+    params["box_slack_pt"] = float(cfg.section("settings").get("box_width_slack_pt", 0.0)) if cfg is not None else 0.0  # ⑤給換行框多留的寬度
     ctx = make_ctx(doc, cfg)
     ctx._next_id = 10001  # 避開 python-docx 給行內圖片的編號
     first = doc.pages[0]

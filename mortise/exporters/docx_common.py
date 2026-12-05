@@ -491,6 +491,23 @@ def run_format(sr: StyledRun, latin: str, ea: str, scale: float = 1.0, ctx: Opti
     )
 
 
+def half_point_spacing(text: str, fmt: RunFmt, east_asian: bool, exact_pt: float) -> int:
+    """Word 的字級只能是半點（w:sz 以半點為單位），四捨五入後每個字會變寬或變窄最多 0.25 pt。
+    頁面縮小時這個差距相對變大（11 pt 縮成 71% 是 7.81 pt，寫成 8 pt 寬了 2.4%），每行最後幾個字被擠到下一行、
+    蓋到下面的字（實測：同一份原生 PDF 縮成 71% 時，Word 兩種模式的逐行分數 1.00 → 0.95）。
+    半點是 Word 的物理限制，保留；用字距（twip＝1/20 pt，也是 Word 的單位）把每個字的平均寬度補回原本的字級，
+    整行寬度與原本相差不到「字數 × 0.025 pt」，換行位置就和沒有量化時一樣。回傳每個字要加的字距（twip，負值為緊縮）。"""
+    chars = len(text)
+    if chars == 0:
+        return 0
+    q = fmt.size_half / 2
+    fam = fmt.east_asia if east_asian else fmt.ascii
+    em = text_width_pt(text, fam, 1.0, fmt.bold)
+    if em is None:  # 量不到字型：中日韓文字約 1 em、拉丁文字約 0.5 em
+        em = chars * (1.0 if east_asian else 0.5)
+    return int(round((exact_pt - q) * em / chars * 20))
+
+
 def para_format(sp: StyledParagraph, scale: float = 1.0) -> ParaFmt:
     line = SINGLE
     if sp.line_spacing is not None:
@@ -669,7 +686,11 @@ def build_paragraph(
                 fmt = replace(fmt, spacing=spacing[k])
             exact_half = sr.size_pt.value * ctx.scale * 2
             if abs(exact_half - fmt.size_half) > 0.02:
-                ctx.degrade(eid, "字級", f"Word 字級以半點為單位，{sr.size_pt.value:g} pt 量化為 {fmt.size_half / 2:g} pt", True)
+                comp = half_point_spacing(text, fmt, sr.font.east_asian, exact_half / 2)
+                if comp:
+                    fmt = replace(fmt, spacing=fmt.spacing + comp)
+                ctx.degrade(eid, "字級", f"Word 字級以半點為單位，{sr.size_pt.value:g} pt 量化為 {fmt.size_half / 2:g} pt"
+                            + (f"；每個字的字距 {comp / 20:+g} pt 補回寬度差，換行位置不變" if comp else ""), True)
             if sr.color.a < 0.999:
                 ctx.degrade(eid, "文字透明度", "Word 的文字顏色沒有透明度，以不透明顏色輸出", True)
             ctx.fonts.update({fmt.ascii, fmt.east_asia})
@@ -1971,6 +1992,49 @@ def fit_source_lines(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str,
             new = [min(base, -extra) if not r.font.east_asian else base for r, _, base in runs]
             return new, before, n
     return spacing, before, count(limit)
+
+
+def break_interval(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str, spacing: Optional[list[int]] = None) -> Optional[tuple[float, float]]:
+    """這段用寫入的字型（中日韓文字用驗證字型，同 fit_source_lines）在 width_pt（已乘 ctx.scale）裡照 wrapped_line_count 的規則斷行，
+    回傳（lo, hi）：lo＝最長一行的寬（行尾空白不算，首行縮排、懸掛縮排算進去）；hi＝自動換行的各行裡，
+    「這一行＋空白＋下一個字」最窄的寬（沒有自動換行時是無限大）。換行寬度在 lo 以上、hi 以下，斷行位置都和 width_pt 時一樣。
+    spacing 是每個文字段的字距（twip）。量不到字型回傳 None。"""
+    chars: list[tuple[str, float]] = []
+    for k, r in enumerate(sp.runs):
+        fam = (r.font.verification_family or r.font.family.value) if r.font.east_asian else ctx.font_name(r.font, context_latin=latin, record=False)
+        adv = _char_advances(r.text, fam, r.size_pt.value * ctx.scale, r.bold)
+        if adv is None:
+            return None
+        tw = (spacing[k] if spacing and k < len(spacing) else 0) / 20.0
+        chars.extend((ch, a + tw) for ch, a in zip(r.text, adv))
+    tokens: list[tuple[str, float]] = []
+    word = 0.0
+    for ch, w in chars:
+        if ch == "\n" or ch.isspace() or ord(ch) >= 0x2E80:
+            if word:
+                tokens.append(("w", word))
+                word = 0.0
+            tokens.append(("n" if ch == "\n" else ("s" if ch.isspace() else "w"), w))
+        else:
+            word += w
+    if word:
+        tokens.append(("w", word))
+    first = sp.first_line_indent_pt * ctx.scale
+    off_first, off_rest = max(0.0, first), max(0.0, -first)
+    lo, hi, x, pend, off = 0.0, float("inf"), 0.0, 0.0, off_first
+    for kind, w in tokens:
+        if kind == "n":
+            lo, x, pend, off = max(lo, x + off), 0.0, 0.0, off_rest
+        elif kind == "s":
+            if x > 0:
+                pend += w
+        else:
+            if x > 0 and x + pend + w > width_pt - off:
+                lo, hi = max(lo, x + off), min(hi, x + pend + w + off)
+                x, off = 0.0, off_rest
+            x = w if x == 0 else x + pend + w
+            pend = 0.0
+    return max(lo, x + off), hi
 
 
 # ---------- 字型量度（基線補償、估計行高用） ----------

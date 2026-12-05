@@ -405,7 +405,10 @@ def job_pages(job_id: str) -> list[dict[str, Any]]:
     geometry：頁面幾何的網址。
     照片的尺寸推斷：size_name（吸附到的規格，例如「A4 直」）、size_basis（user／standard／measured／assumed）、size_inferred
     （推斷的，介面要說明可以改）、size_confidence、size_candidates（前 5 個；第一個的 verdict 是 snapped／ambiguous／near／
-    nonstandard／assumed／user）、measured_aspect_ratio（高 ÷ 寬）、size_auto_accept（信心值低於它就請使用者確認）。"""
+    nonstandard／assumed／user）、measured_aspect_ratio（高 ÷ 寬）、size_auto_accept（信心值低於它就請使用者確認）。
+    size_confirm：要請使用者確認紙張大小（照片：長寬比相同的尺寸如 A3／A4／A5 一律確認，不論信心值；使用者填過或選過尺寸就是 false）；
+    size_confirm_reason：same_shape（長寬比相同、量不出大小）或 low_confidence；size_choices：給「這張紙是哪個尺寸？」的按鈕
+    （名稱、寬 pt、高 pt、信心值；第一個是預選）。點按鈕就送 size 修正單：同長寬比的尺寸不重新攤平、不重跑③辨識。"""
     pipe = _job(job_id)
     doc = _load(pipe, "s1/source_doc", SourceDoc)
     styled = pipe.store.load("s5/styled_doc", StyledDoc) if pipe.store.has("s5/styled_doc") else None
@@ -426,6 +429,9 @@ def job_pages(job_id: str) -> list[dict[str, Any]]:
                                              for x in (spec.size_candidates or [])[:5]],
                          "measured_aspect_ratio": spec.measured_aspect_ratio, "measured_aspect_error": spec.measured_aspect_error,
                          "size_auto_accept": float(CFG.section("page").get("size_auto_accept", 0.6))})
+            # 照片的紙張大小要不要請使用者確認（長寬比相同的尺寸一律確認；填過或選過尺寸就不再問）與按鈕（第一個是預選）
+            item.update({"size_confirm": spec.size_confirm, "size_confirm_reason": spec.size_confirm_reason,
+                         "size_choices": [{k: x.get(k) for k in ("name", "width_pt", "height_pt", "confidence")} for x in (spec.size_choices or [])]})
         if styled and ref.page_index < len(styled.pages):
             sp = styled.pages[ref.page_index]
             item.update({"width_pt": sp.width_pt, "height_pt": sp.height_pt, "placement": _box_json(sp.placement) if sp.placement else None})

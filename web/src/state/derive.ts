@@ -86,6 +86,10 @@ export interface SizeGuess {
   nearName: string;
   /** Other sizes the user can pick with one click (mm), the current one excluded. */
   candidates: { name: string; w: number; h: number; confidence: number }[];
+  /** Why the server asks: same_shape (sizes with the paper's shape can't be told apart in a photo), low_confidence, or "". */
+  confirmReason: string;
+  /** Sizes to offer as buttons when asking (mm, most likely first: the first one is the suggestion); empty when not asking. */
+  choices: { name: string; w: number; h: number; confidence: number }[];
 }
 
 /**
@@ -109,6 +113,17 @@ export function sizeGuess(page: PageInfo | undefined): SizeGuess | null {
     seen.add(c.name);
     candidates.push({ name: c.name, w: round1(ptToMm(c.width_pt)), h: round1(ptToMm(c.height_pt)), confidence: c.confidence });
   }
+  // Newer servers decide whether to ask (sizes with the same shape always need asking); older ones leave it to the confidence.
+  const confirm = page.size_confirm ?? (inferred && conf != null && conf < accept);
+  const choices: SizeGuess["choices"] = [];
+  if (confirm && inferred) {
+    const named = new Set<string>();
+    for (const c of page.size_choices ?? []) {
+      if (!c.name || !(c.width_pt > 0) || !(c.height_pt > 0) || named.has(c.name)) continue;
+      named.add(c.name);
+      choices.push({ name: c.name, w: round1(ptToMm(c.width_pt)), h: round1(ptToMm(c.height_pt)), confidence: c.confidence });
+    }
+  }
   return {
     w: mm.w,
     h: mm.h,
@@ -118,8 +133,10 @@ export function sizeGuess(page: PageInfo | undefined): SizeGuess | null {
     user: page.size_basis === "user",
     verdict,
     nearName,
-    confirm: inferred && conf != null && conf < accept,
+    confirm: inferred && confirm,
     candidates: inferred ? candidates : [],
+    confirmReason: inferred && confirm ? (page.size_confirm_reason ?? (page.size_confirm == null ? "low_confidence" : "")) : "",
+    choices: choices.length >= 2 ? choices : [],
   };
 }
 

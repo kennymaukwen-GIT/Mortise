@@ -1688,6 +1688,94 @@ input.field__input {
   font-size: var(--fs-small);
   font-weight: 600;
 }
+/* Photos: "Which size is this paper?" buttons (sizes with the same shape; the suggestion first). At least 44 px tall to tap. */
+.size-choices__title {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+.size-choices__row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+}
+.size-choice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: 48px;
+  padding: 6px 10px;
+  border: 1.5px solid #000;
+  border-radius: 12px;
+  background: #fff;
+  color: #000;
+  text-align: left;
+  font-size: var(--fs-small);
+  line-height: 1.25;
+}
+.size-choice:hover:not(:disabled) {
+  background: var(--c-hover-light);
+}
+.size-choice:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.size-choice--suggested {
+  border-width: 2.5px;
+  padding: 5px 9px;
+}
+.size-choice--none {
+  border-style: dashed;
+  justify-content: center;
+}
+.size-choice__name {
+  font-weight: 600;
+}
+.size-choice__mm {
+  font-variant-numeric: tabular-nums;
+  color: #45484c;
+}
+.size-choice__tag {
+  position: absolute;
+  top: -9px;
+  right: 8px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #000;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.size-other {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.size-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: var(--fs-small);
+}
+.size-custom__label {
+  flex-basis: 100%;
+  font-weight: 600;
+}
+.size-custom__input {
+  width: 72px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1.5px solid #000;
+  border-radius: 10px;
+  font-size: 16px; /* 16 px keeps iOS Safari from zooming in on focus */
+  font-variant-numeric: tabular-nums;
+}
+.size-custom__apply {
+  height: 44px;
+}
 .result-card__warn {
   padding: 8px 12px;
   border-radius: 12px;

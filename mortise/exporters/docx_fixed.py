@@ -76,6 +76,7 @@ from .docx_common import (
     twip,
     worst_case_width_pt,
     condense_spacing,
+    break_interval,
     fit_source_lines,
     hard_breaks,
     image_descriptor,
@@ -110,6 +111,8 @@ DEFAULT_PARAMS = {
     "condense_max_ratio": 0.03,  # 每個字最多緊縮字級的這個比例
     "fit_source_lines": True,  # 會換行的框逐段模擬換行，寫入的字型多排出行數時再緊縮字距，讓行數回到原圖（見 _fit_lines）
     "fit_max_ratio": 0.04,  # 為了行數再緊縮時，每個字最多緊縮字級的這個比例（含上面抵消字寬差的部分）
+    "break_safe_width": True,  # 靠左的換行框：框寬改放在「不會提早折行」與「不會把下一個字拉上來」兩個界線的中間（見 _break_safe_width）
+    "wrap_margin_pt": 0.75,  # 模擬目標軟體換行時，框寬再扣掉的寬度（pt；同 docx_common.simulated_lines 的 margin_pt）
     "small_rotation_deg": 3.0,  # 旋轉角度不超過這麼多度的單行框仍然留足寬度（見 _add_page）
     "hanging_bullets": True,  # 開頭是項目符號的段落寫成懸掛縮排（折行和第一行的字對齊，見 _hanging_bullet）
     "split_paragraphs": "groups",  # 多段的文字框分開放、位置照原圖（見 _split_offsets、_split_groups）："all" 每段一框、"groups" 標題與旁邊有日期的段落各自一框、其他連續的段落同一框、"none" 不分
@@ -273,6 +276,37 @@ def _fit_lines(item, paras, spacing, widths: list[float], ctx: Ctx, latin: str, 
             ctx.degrade(item.id, "換行", f"原圖 {target} 行，寫入的字型會排成 {before} 行，緊縮字距到上限仍放不下：框會往下長", True)
         out.append(new if any(new) else sv)
     return out
+
+
+def _break_safe_width(item, paras, spacing, lefts: list[float], ww: float, ctx: Ctx, latin: str, params: dict) -> float:
+    """靠左（或左右對齊）的換行框：框寬放在兩個界線的中間，斷行才不會因為一點點字寬差就改變。
+
+    為什麼：⑤給會換行的框多留了一點寬度（settings.box_width_slack_pt），防止目標軟體的字略寬時提早折行；
+    但下一個字只差一點點就放得進這一行時，多留的寬度反而讓目標軟體把它拉上來。哪一邊發生，取決於
+    Word 半點字級、字距 twip 的四捨五入（不到 0.5 pt），所以同一張照片換個頁面大小，結果就會跳
+    （實測：投影片照片的「inside」在 71%、141% 留在下一行，85%～118% 被拉上來，Word 逐行分數 0.89 ↔ 0.79）。
+
+    做法：用寫入的字型在原圖的框寬（⑤的框寬扣掉多留的寬度，也就是 PDF、SVG 斷行用的寬度）模擬斷行（docx_common.break_interval），
+    得到最長一行的寬 lo 與「這一行＋下一個字」最窄的寬 hi；框寬比兩者的中點寬時改成中點：兩邊都留一樣多的餘裕。
+    lo、hi 都跟著字級等比例，所以斷行與頁面大小無關。只會縮窄、不會加寬；靠左的字位置不變。量不到字型就不動。"""
+    m = params["wrap_margin_pt"]
+    ref = item.box.w * ctx.scale - params.get("box_slack_pt", 0.0) * ctx.scale + 0.05  # 0.05：同 ai_pdf 的 wrap_epsilon_pt
+    lo_all, hi_all = 0.0, float("inf")
+    for sp, sv, lf in zip(paras, spacing, lefts):
+        if not sp.runs:
+            continue
+        got = break_interval(sp, ref - lf, ctx, latin, sv)
+        if got is None:
+            return ww
+        lo, hi = got
+        lo_all, hi_all = max(lo_all, lo + lf + m), min(hi_all, hi + lf + m)
+    if hi_all == float("inf") or lo_all >= hi_all:
+        return ww
+    mid = (lo_all + hi_all) / 2
+    if ww <= mid + 0.01:
+        return ww
+    ctx.degrade(item.id, "框寬", f"下一個字只差 {hi_all - ww:.2f} pt 就會被拉上一行：框寬從 {ww:.2f} 改成 {mid:.2f} pt（放不下與被拉上來兩邊各留 {(hi_all - lo_all) / 2:.2f} pt）", False)
+    return mid
 
 
 def _bullets_left(item, paras: list, ctx: Ctx) -> list:
@@ -592,6 +626,9 @@ def _add_page(docx_doc, page: StyledPage, ctx: Ctx, styles: dict[str, WordStyle]
                     ctx.degrade(item.id, "字距", "寫入的字型比量測用的字型寬：緊縮字距抵消字寬差，換行位置才與原圖一樣（框不會多一行而蓋到下一個框）", False)
                 if params["fit_source_lines"] and wr and not rot:
                     spacing = _fit_lines(item, seg, spacing, widths, ctx, latin, params)
+                if params["break_safe_width"] and wr and not rot and all(sp.align in (Align.LEFT, Align.JUSTIFY) for sp in seg):
+                    ww = _break_safe_width(item, seg, spacing, lefts, ww, ctx, latin, params)
+                    widths = [ww - lf for lf in lefts]
                 if not rot:
                     _check_page_bottom(item, seg, spacing, yy, hh, widths, H, ctx, latin)
                 blocks = [build_paragraph(sp, ctx, item.id, latin, ea, styles.get(sp.style_id or ""), align_override=align_override, run_spacing=sv,
@@ -622,6 +659,7 @@ def _add_page(docx_doc, page: StyledPage, ctx: Ctx, styles: dict[str, WordStyle]
 
 def export(doc: StyledDoc, basename: str, cfg: Config, store: Store) -> OutputFile:
     params = params_from(cfg, DEFAULT_PARAMS, "docx_fixed")
+    params["box_slack_pt"] = float(cfg.section("settings").get("box_width_slack_pt", 0.0)) if cfg is not None else 0.0  # ⑤給換行框多留的寬度
     ctx = make_ctx(doc, cfg)
     docx_doc = Document()
     sizes = Counter(round(r.size_pt.value, 1) for p in doc.pages for t in p.text_boxes for sp in t.paragraphs if sp.role == Role.BODY for r in sp.runs)

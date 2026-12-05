@@ -128,7 +128,10 @@ def verify_pdf(path: str, fmt: OutputFormat, specs: list[PageSpec], elements: li
                     region = content_region(image, sp)
                     sim = similarity(working, region)
                     if on_render is not None:
-                        on_render(i, region, glyphs=line_check.glyphs_from_lines(got, width))
+                        # 讀回的行是頁寬為 1 的相對座標；換成「成品文件」這一頁的 pt（逐行比對用 source_frame 換算來源，也是成品文件的 pt）。
+                        # 不能用讀回的頁寬：Word 頁面超過 22 英吋時整頁等比縮小（例如 1920 pt 寬的投影片寫成 1584 pt），
+                        # 用讀回的頁寬換算，每個字的位置都會差同一個比例，逐行比對就把整頁判成換行錯誤（實測：頁寬 2 倍時 Word 逐行分數 0.89 → 0.60）。
+                        on_render(i, region, glyphs=line_check.glyphs_from_lines(got, sp.width_pt))
                     if sim < similarity_pass:
                         issues.append(Issue(severity=Severity.WARNING, code="low_similarity", message=f"{label}渲染後與原圖的相似度 {sim:.3f}，低於合格線 {similarity_pass}。"))
             good = 0

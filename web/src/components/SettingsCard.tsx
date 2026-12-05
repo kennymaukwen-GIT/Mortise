@@ -3,7 +3,7 @@ import { downloadUrl } from "../api/client";
 import type { CorrectionIn, FormatInfo, PageSizePreset } from "../api/types";
 import { useI18n } from "../i18n/I18n";
 import { formatLabel, formatName, shortFormatLabel } from "../lib/catalog";
-import { fmtMm, orient, ptToMm, SIZE_MAX_MM, SIZE_MIN_MM, type Orientation } from "../lib/units";
+import { checkPair, fmtMm, orient, ptToMm, SIZE_MAX_MM, SIZE_MIN_MM, type Orientation } from "../lib/units";
 import { blocks, canAddFormat, effectiveOrientation, resolveOrigin, resolveTarget, sizeGuess, sizeNameFor, sourceOrientation, type SizeGuess } from "../state/derive";
 import { ratingFeedback } from "../state/feedback";
 import type { Action, State } from "../state/store";
@@ -25,11 +25,19 @@ export interface SettingsCardProps {
   onCorrect?: (items: CorrectionIn[]) => Promise<void>;
 }
 
-/** Photos: the paper size the system guessed, how sure it is, and a one-click picker for other likely sizes. */
-function SizeGuessBlock({ guess, disabled, onCorrect }: { guess: SizeGuess; disabled?: boolean; onCorrect?: (items: CorrectionIn[]) => Promise<void> }) {
+/**
+ * Photos: the paper size the system guessed, how sure it is, and a one-click picker for other likely sizes.
+ * When the server asks (sizes with the paper's shape can't be told apart in a photo), the likely sizes are buttons,
+ * the suggestion first; "None of these" opens the other sizes and a custom size.
+ */
+export function SizeGuessBlock({ guess, disabled, onCorrect }: { guess: SizeGuess; disabled?: boolean; onCorrect?: (items: CorrectionIn[]) => Promise<void> }) {
   const { t, lang } = useI18n();
   const uid = useId();
   const [error, setError] = useState(false);
+  const [other, setOther] = useState(false);
+  const [cw, setCw] = useState("");
+  const [ch, setCh] = useState("");
+  const [customBad, setCustomBad] = useState(false);
   const w = fmtMm(guess.w);
   const h = fmtMm(guess.h);
   const value = guess.name
@@ -41,16 +49,46 @@ function SizeGuessBlock({ guess, disabled, onCorrect }: { guess: SizeGuess; disa
         : guess.verdict === "assumed"
           ? t("card.sizeAssumed", { w, h })
           : t("card.sizeNonstandard", { w, h });
-  const pick = async (i: number) => {
-    const c = guess.candidates[i];
-    if (!c || !onCorrect) return;
+  const asking = guess.choices.length >= 2 && !!onCorrect;
+  // Asking: the list holds only the sizes that are not already buttons.
+  const listed = asking ? guess.candidates.filter((c) => !guess.choices.some((x) => x.name === c.name)) : guess.candidates;
+  const send = async (width: number, height: number) => {
+    if (!onCorrect) return;
     setError(false);
     try {
-      await onCorrect([{ field: "size", value: { width: c.w, height: c.h, unit: "mm" } }]);
+      await onCorrect([{ field: "size", value: { width, height, unit: "mm" } }]);
     } catch {
       setError(true);
     }
   };
+  const pick = (i: number) => {
+    const c = listed[i];
+    if (c) void send(c.w, c.h);
+  };
+  const note = guess.confirmReason === "same_shape" ? t("card.sizeSameShape") : guess.confidence != null ? t("card.sizeConfirm", { pct: Math.round(guess.confidence * 100) }) : "";
+  const picker = listed.length > 0 && onCorrect && (
+    <div className="pill-select pill-select--small">
+      <select
+        id={uid + "-pick"}
+        aria-label={t("card.sizeChange")}
+        value=""
+        disabled={disabled}
+        data-testid="size-pick"
+        onChange={(e) => {
+          const i = Number(e.target.value);
+          if (e.target.value !== "" && Number.isFinite(i)) pick(i);
+        }}
+      >
+        <option value="">{t("card.sizePick")}</option>
+        {listed.map((c, i) => (
+          <option key={c.name} value={i}>
+            {t("card.sizeOption", { name: sizeNameFor(c.name, lang), w: fmtMm(c.w), h: fmtMm(c.h) })}
+          </option>
+        ))}
+      </select>
+      <Caret className="pill-select__caret" />
+    </div>
+  );
   return (
     <div className={"result-card__size" + (guess.confirm ? " result-card__size--confirm" : "")} data-testid="size-guess">
       <div className="result-card__size-row">
@@ -59,33 +97,99 @@ function SizeGuessBlock({ guess, disabled, onCorrect }: { guess: SizeGuess; disa
           {value}
         </span>
       </div>
-      {guess.confirm && guess.confidence != null && (
+      {guess.confirm && note && (
         <p className="result-card__size-note" data-testid="size-confirm">
-          {t("card.sizeConfirm", { pct: Math.round(guess.confidence * 100) })}
+          {note}
         </p>
       )}
-      {guess.candidates.length > 0 && onCorrect && (
-        <div className="pill-select pill-select--small">
-          <select
-            id={uid + "-pick"}
-            aria-label={t("card.sizeChange")}
-            value=""
-            disabled={disabled}
-            data-testid="size-pick"
-            onChange={(e) => {
-              const i = Number(e.target.value);
-              if (e.target.value !== "" && Number.isFinite(i)) void pick(i);
-            }}
-          >
-            <option value="">{t("card.sizePick")}</option>
-            {guess.candidates.map((c, i) => (
-              <option key={c.name} value={i}>
-                {t("card.sizeOption", { name: sizeNameFor(c.name, lang), w: fmtMm(c.w), h: fmtMm(c.h) })}
-              </option>
-            ))}
-          </select>
-          <Caret className="pill-select__caret" />
-        </div>
+      {asking ? (
+        <>
+          <div className="size-choices" role="group" aria-labelledby={uid + "-ask"} data-testid="size-choices">
+            <p className="size-choices__title" id={uid + "-ask"}>
+              {t("card.sizeAsk")}
+            </p>
+            <div className="size-choices__row">
+              {guess.choices.map((c, i) => (
+                <button
+                  key={c.name}
+                  type="button"
+                  className={"size-choice" + (i === 0 ? " size-choice--suggested" : "")}
+                  disabled={disabled}
+                  data-testid={`size-choice-${i}`}
+                  onClick={() => void send(c.w, c.h)}
+                >
+                  <span className="size-choice__name">{sizeNameFor(c.name, lang)}</span>
+                  <span className="size-choice__mm">{t("card.sizePlain", { w: fmtMm(c.w), h: fmtMm(c.h) })}</span>
+                  {i === 0 && <span className="size-choice__tag">{t("card.sizeSuggested")}</span>}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="size-choice size-choice--none"
+                aria-expanded={other}
+                aria-controls={uid + "-other"}
+                disabled={disabled}
+                data-testid="size-none"
+                onClick={() => setOther((v) => !v)}
+              >
+                <span className="size-choice__name">{t("card.sizeNone")}</span>
+              </button>
+            </div>
+          </div>
+          {other && (
+            <div className="size-other" id={uid + "-other"} data-testid="size-other">
+              {picker}
+              <form
+                className="size-custom"
+                aria-label={t("card.sizeCustom")}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const r = checkPair(cw, ch);
+                  if (r.kind !== "ok") {
+                    setCustomBad(true);
+                    return;
+                  }
+                  setCustomBad(false);
+                  void send(r.width, r.height);
+                }}
+              >
+                <span className="size-custom__label">{t("card.sizeCustom")}</span>
+                <input
+                  className="size-custom__input"
+                  inputMode="decimal"
+                  aria-label={t("card.sizeCustomW")}
+                  placeholder={t("card.w")}
+                  value={cw}
+                  disabled={disabled}
+                  data-testid="size-custom-w"
+                  onChange={(e) => setCw(e.target.value)}
+                />
+                <span aria-hidden="true">×</span>
+                <input
+                  className="size-custom__input"
+                  inputMode="decimal"
+                  aria-label={t("card.sizeCustomH")}
+                  placeholder={t("card.h")}
+                  value={ch}
+                  disabled={disabled}
+                  data-testid="size-custom-h"
+                  onChange={(e) => setCh(e.target.value)}
+                />
+                <span className="size-custom__unit">mm</span>
+                <button type="submit" className="btn btn--outline btn--small size-custom__apply" disabled={disabled} data-testid="size-custom-apply">
+                  {t("card.sizeCustomApply")}
+                </button>
+              </form>
+              {customBad && (
+                <p className="card-error" role="alert">
+                  {t("card.sizeCustomBad", { min: fmtMm(SIZE_MIN_MM), max: fmtMm(SIZE_MAX_MM) })}
+                </p>
+              )}
+            </div>
+          )}
+        </>
+      ) : (
+        picker
       )}
       {error && (
         <p className="card-error" role="alert">
