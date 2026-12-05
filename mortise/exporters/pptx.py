@@ -6,6 +6,7 @@
   圖片 → 圖片；形狀 → 矩形、圓角矩形、橢圓、直線、自訂路徑
   表格 → 表格（合併儲存格、底色、框線、儲存格邊距）
   整頁底圖 → 最底層的圖片
+  會換行的靠左（或左右對齊）文字框 → 框寬不超過「下一個字會被拉上來」的寬度（見 _break_safe_box）
 """
 
 from __future__ import annotations
@@ -330,6 +331,59 @@ def _build_master(prs, doc: StyledDoc, store: Store, degradations: list[Degradat
     return layout, frozenset(master.member_ids)
 
 
+_PULL_MARGIN = 0.0025  # 縮窄時離「下一個字被拉上來」的寬度留這個比例（400 pt 寬的框約 1 pt；同 s5 的 _BREAK_MARGIN）
+
+
+def _break_safe_box(tb: StyledTextBox, slack: float, degradations: list[Degradation]) -> StyledTextBox:
+    """會換行的靠左（或左右對齊）文字框：框寬碰到「下一個字會被拉上來」的寬度時，縮到它的下面一點。
+
+    為什麼：⑤給會換行的框多留了固定的寬度（settings.box_width_slack_pt，1.5 pt），防止目標軟體的字略寬時提早折行；
+    但下一個字只差一點點就放得進這一行時，多留的寬度反而讓目標軟體把它拉上來。1.5 pt 是絕對值，頁面設小時相對變大，
+    同一張照片只改頁面大小，斷行就會變（合成資料實測：截圖⑤照原圖斷行加寬後，斷行不變的範圍只有 [414.46, 416.59) pt，
+    加上餘裕的框 417.01 pt 會把「English」拉上一行）。
+    做法：在 PDF、SVG 斷行用的寬度（框寬扣掉多留的寬度）用成品字型排一次，得到斷行不變的範圍 [lo, hi)
+    （exporters/wrap_window.window）；框寬超過 hi ×（1 − _PULL_MARGIN）時改成這個寬度。
+    為什麼不像 Word 那樣放在範圍中間：LibreOffice 排 PowerPoint 時，中文與英數字之間會自動多空一點，字常比這裡量的寬
+    （實測：投影片照片第一行在 409.98 pt 時「案」被擠下去，414.60 pt 時放得下）；所以只在真的會把下一個字拉上來時縮窄，
+    而且只縮到剛好不會拉上來，其餘的寬度留給較寬的字。hi 跟著字級等比例，與頁面大小無關。
+    只縮窄、不加寬；靠左的字位置不變。量不到字型就不動。"""
+    from .wrap_window import EPS_PT, longest_line, window, wrap_starts
+
+    if not tb.wrap or tb.box.rotation or not tb.paragraphs or any(sp.align not in (Align.LEFT, Align.JUSTIFY) for sp in tb.paragraphs):
+        return tb
+    ref = max(1.0, tb.box.w - slack) + EPS_PT
+    paras, lo0, size = [], 0.0, 0.0
+    for sp in tb.paragraphs:
+        if not sp.runs:
+            continue
+        starts = wrap_starts(sp.runs, ref, sp.first_line_indent_pt)
+        longest = longest_line(sp.runs, starts, sp.first_line_indent_pt) if starts is not None else None
+        if longest is None:
+            return tb
+        paras.append((sp.runs, sp.first_line_indent_pt, starts))
+        lo0, size = max(lo0, longest), max(size, max(float(r.size_pt.value) for r in sp.runs))
+    if not paras:
+        return tb
+    span = tb.box.w - lo0 + size
+    got = window(paras, span)
+    if got is None:
+        return tb
+    lo, hi = got
+    target = hi * (1.0 - _PULL_MARGIN)
+    if hi >= lo + span - 0.01 or tb.box.w <= target + 0.01 or target <= lo:
+        return tb
+    degradations.append(Degradation(element_id=tb.id, concept="框寬", lossy=False,
+                                    action=f"框寬 {tb.box.w:.2f} pt 會把下一個字拉上一行（斷行不變的框寬是 {lo:.2f}～{hi:.2f} pt）："
+                                           f"改成 {target:.2f} pt"))
+    return tb.model_copy(update={"box": tb.box.model_copy(update={"w": target})})
+
+
+def break_safe(doc: StyledDoc, slack: float, degradations: list[Degradation]) -> StyledDoc:
+    """各頁會換行的文字框套用 _break_safe_box。"""
+    pages = [p.model_copy(update={"text_boxes": [_break_safe_box(tb, slack, degradations) for tb in p.text_boxes]}) for p in doc.pages]
+    return doc.model_copy(update={"pages": pages})
+
+
 def apply_adjustments(doc: StyledDoc, adjust: dict[str, dict]) -> StyledDoc:
     """套用⑦為 PowerPoint 開的渲染修正（只在這個輸出器內，成品文件本身不變）：
     width_adjust_pt 依對齊方式加寬或縮窄文字框；offset_pt 平移文字框。"""
@@ -356,12 +410,14 @@ def apply_adjustments(doc: StyledDoc, adjust: dict[str, dict]) -> StyledDoc:
 
 
 def export(doc: StyledDoc, basename: str, cfg: Config, store: Store, adjust: dict | None = None) -> OutputFile:
+    degradations: list[Degradation] = []
+    slack = float(cfg.section("settings").get("box_width_slack_pt", 0.0)) if cfg is not None else 0.0  # ⑤給換行框多留的寬度
+    doc = break_safe(doc, slack, degradations)  # 先放到斷行安全的寬度，⑦的渲染修正（加寬、縮窄）再疊上去
     doc = apply_adjustments(doc, adjust or {})
     prs = Presentation()
     first = doc.pages[0]
     prs.slide_width = Emu(pt_to_emu(first.width_pt))
     prs.slide_height = Emu(pt_to_emu(first.height_pt))
-    degradations: list[Degradation] = []
     fonts: set[str] = set()
     notes: list[str] = []
     layout, skip = _build_master(prs, doc, store, degradations, fonts)

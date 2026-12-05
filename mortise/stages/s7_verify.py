@@ -150,6 +150,12 @@ def natural_dpi(spec: PageSpec | None, cfg: Config | None = None) -> Optional[fl
     pc = cfg.section("page") if cfg is not None else {}
     if method == "pdf_box":
         return float(pc.get("working_dpi", 150))
+    # ②自己推定的頁寬（不受使用者修正影響；PageSpec 有這個欄位時）：以它為準，影像在②推定的大小下就照 render_dpi 畫，
+    # 與修改前完全相同；使用者改尺寸時一樣跟著工作影像的像素走。沒有這個欄位時當成 assumed_image_dpi
+    # （截圖的像素密度不是 96 dpi、②又推定成標準尺寸時，原尺寸的渲染密度會和修改前不同，例如 1689 px 寬的截圖推定為 960 pt：131.9 dpi）。
+    est = getattr(spec, "estimated_width_pt", None)
+    if est:
+        return float(spec.working_image_size[0]) * 72.0 / float(est)
     return float(pc.get("assumed_image_dpi", 96))
 
 

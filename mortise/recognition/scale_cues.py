@@ -9,9 +9,10 @@ page_size.infer_size 在每個長寬比家族裡把它們加進先驗（尺度�
 線索、似然與誤差（σ 都是自然對數尺度，0.1 ≈ 10%）
   (a) 字的大小 text_size：
       量法：黑帽運算＋門檻得到字的遮罩 → 連通元件（濾掉表格線、大色塊、碰到頁邊的）→ 水平閉運算把同一行的字連起來 →
-      每一行的「墨水高度」（逐列墨水量 ≥ 最大值 3% 的列數：拉丁字母是上伸部到下伸部、中文是字身）→ 依高度分群（相差 < 8% 同群），
-      行長加總最多、至少 3 行的那群是內文。
-      換算：字級（em）≈ 墨水高度 ÷ text_ink_em（兩種文字分開：拉丁 0.90、中日文 0.93；依「核心高度 ÷ 墨水高度」分辨，
+      每一行的「墨水高度」（有墨水的列從頭到尾：拉丁字母是上伸部到下伸部、中文是字身）→ 依高度分群（相差 < 8% 同群），
+      行長加總最多、至少 3 行的那群是內文。拉丁字母的行沒有 g、p、q、y 時墨水高度少約 20%：核心高度（x 高度）相同的群是同一個字級，
+      內文取其中墨水最高的那群，其餘不當成另一種字級。
+      換算：字級（em）≈ 墨水高度 ÷ text_ink_em（兩種文字分開：拉丁、中日文都是 0.93，各自可調；依「核心高度 ÷ 墨水高度」分辨，
       拉丁字母的 x 高度區墨水特別多，比值約 0.5；中文約 0.8）。
       似然：候選尺寸下的內文字級 pt = em 像素 × W ÷ 頁寬像素；ln(pt) ~ 常態(ln 該紙張的內文字級中位數, σ)，
       σ = √(紙張先驗 σ² + 量測 σ²)。紙張先驗（text_size_priors）：A4 中位數 11 pt（Word 預設：英文 Calibri 11、
@@ -68,7 +69,10 @@ DEFAULT_PARAMS: dict[str, Any] = {
     "text_work_width": 1600,  # 量字之前縮到的寬度（像素）（初始值）
     "text_min_lines": 3,  # 內文那群至少幾行才算量到（初始值）
     "text_cluster_gap": 0.08,  # 墨水高度相差小於這個比例的行歸同一群（初始值）
-    "text_ink_em_latin": 0.90,  # 拉丁文字一行的墨水高度（上伸部頂到下伸部底）÷ 字級（初始值；合成調參組 Liberation Serif、Carlito 量得 0.89～0.90）
+    "text_same_core": 0.1,  # 核心高度（拉丁字母的 x 高度）相差在這個比例（對數）內的行群當成同一個字級（初始值）
+    "text_min_ink_px": 12.0,  # 內文墨水高度至少幾個像素（攤平後的頁面原解析度）才用字的大小（初始值：1～2 像素的模糊在這以下會讓字級多估 20% 以上）
+    "text_full_row_frac": 0.005,  # 一列的墨水量至少是最多那列的這個比例才算這一行的墨水高度（初始值；原本 3% 會漏掉下伸部）
+    "text_ink_em_latin": 0.93,  # 拉丁文字一行的墨水高度（上伸部頂到下伸部底）÷ 字級（初始值；合成調參組的照片 Liberation Serif、Carlito 量得中位數 0.93）
     "text_ink_em_cjk": 0.93,  # 中日文一行的墨水高度（字身）÷ 字級（初始值；調參組的文泉驛正黑量得 0.96，保留組的 IPA 黑體 0.905，
     # 常見中文字型的字身約佔字級的 0.88～0.96；取中間值，不照調參組的單一字型）
     "text_cjk_core_ratio": 0.8,  # 核心高度 ÷ 墨水高度 至少這個就當中日文（初始值；合成頁面：拉丁 0.50～0.75、中日文 0.88～1.0）
@@ -167,7 +171,9 @@ class ScaleCues:
 
     # ------------------------------------------------------------------ 打分
     def informative(self) -> bool:
-        return any(x is not None for x in (self.body_em_px, self.margin_frac, self.focus, self.holes, self.dpi))
+        p = self.params or _p(None)
+        text = bool(self.body_em_px) and float(self.body_ink_px or 0.0) >= float(p["text_min_ink_px"])
+        return text or any(x is not None for x in (self.margin_frac, self.focus, self.holes, self.dpi))
 
     def parts(self, w_pt: float, h_pt: float, name: str, slide: bool) -> dict[str, float]:
         """各線索的對數似然（未乘權重）。沒有量到的線索不列。"""
@@ -181,10 +187,12 @@ class ScaleCues:
         else:
             pri_mu, pri_s = p["text_size_priors"].get(paper_key(name), p["text_doc_default"])
         meas = math.hypot(float(p["text_meas_sigma"]), float(p["text_px_sigma"]) / max(self.body_ink_px or 1e9, 1.0))
-        if self.body_em_px:
+        # 字太小（墨水高度不到 text_min_ink_px 像素）就不用字的大小：模糊會把字量大（解析度低的照片、離很遠拍的大張紙）
+        text_ok = bool(self.body_em_px) and float(self.body_ink_px or 0.0) >= float(p["text_min_ink_px"])
+        if text_ok:
             pt = self.body_em_px * w_pt / pw
             out["text_size"] = _lognorm(pt, float(pri_mu), math.hypot(float(pri_s), meas))
-        if len(self.sizes_em_px) >= 2:
+        if text_ok and len(self.sizes_em_px) >= 2:
             out["font_grid"] = self._grid(w_pt / pw, meas, p)
         if self.margin_frac is not None and not slide:
             # 只用左邊界：右邊界在不齊行（每行長短不一）的文件會量大，合成頁面的「齊行」內文右邊界也平均多 5～9 mm
@@ -252,6 +260,7 @@ class ScaleCues:
         out: dict[str, Any] = {"seconds": round(self.seconds, 3), "lines": self.n_lines}
         if self.body_em_px:
             out["body_em_frac"] = round(self.body_em_px / max(self.page_px[0], 1), 5)
+            out["body_ink_px"] = round(float(self.body_ink_px or 0.0), 1)
             out["body_lines"] = self.body_lines
             out["script"] = self.script
         if len(self.sizes_em_px) >= 2:
@@ -340,11 +349,14 @@ def _measure_text(gray: np.ndarray, cues: ScaleCues, p: dict) -> None:
         bx, by, bw, bhh = (int(v) for v in st2[j, :4])
         if bw < 6 or bhh < 3:
             continue
-        sub = clean[by:by + bhh, bx:bx + bw]
+        # 只算這一行自己的墨水（框裡也可能有上一行的下伸部伸進來）
+        sub = (lab2[by:by + bhh, bx:bx + bw] == j) & (clean[by:by + bhh, bx:bx + bw] > 0)
         rows = sub.sum(axis=1).astype(np.float64)
         if rows.max() <= 0:
             continue
-        full_idx = np.where(rows >= 0.03 * rows.max())[0]
+        # 墨水高度：只要有墨水的列都算（下伸部 g、p、q、y 在一行裡只有幾個字，那幾列的墨水量常不到最多那列的 3%，
+        # 門檻高了會把整行當成沒有下伸部，字級少估約 20%）
+        full_idx = np.where(rows >= max(1.0, float(p["text_full_row_frac"]) * rows.max()))[0]
         core_idx = np.where(rows >= 0.35 * rows.max())[0]
         full = float(full_idx[-1] - full_idx[0] + 1)
         core = float(core_idx[-1] - core_idx[0] + 1)
@@ -375,11 +387,21 @@ def _measure_text(gray: np.ndarray, cues: ScaleCues, p: dict) -> None:
         cw = np.cumsum(sub[o, 2])
         med = float(sub[o, 0][np.searchsorted(cw, cw[-1] / 2)])  # 依行長加權的中位數
         ratio = float(np.median(sub[:, 1] / sub[:, 0]))
-        info.append({"ink": med, "w": float(sub[:, 2].sum()), "n": len(gi), "ratio": ratio})
+        info.append({"ink": med, "w": float(sub[:, 2].sum()), "n": len(gi), "ratio": ratio, "core": float(np.median(sub[:, 1]))})
     cands = [g for g in info if g["n"] >= int(p["text_min_lines"])]
     if not cands:
         return
     body = max(cands, key=lambda g: g["w"])
+    # 同一個字級、只是有沒有下伸部（拉丁字母的行沒有 g、p、q、y 時墨水高度約少 20%）：核心高度（x 高度）相同的群是同一個字級。
+    # 內文用其中墨水最高的那群（有下伸部的行才是完整的上伸部到下伸部），其餘的不當成另一種字級（不進字級格點）。
+    gap = float(p["text_same_core"])
+    same = [g for g in info if g is not body and abs(math.log(max(g["core"], 1e-6) / max(body["core"], 1e-6))) <= gap
+            and (g["n"] >= 2 or g["w"] >= 0.1 * body["w"])]
+    taller = [g for g in same if g["ink"] > body["ink"] and g["ratio"] < float(p["text_cjk_core_ratio"])]
+    if taller and body["ratio"] < float(p["text_cjk_core_ratio"]):
+        top = max(taller, key=lambda g: g["ink"])
+        body = {**top, "w": top["w"] + body["w"] + sum(g["w"] for g in same if g is not top), "n": top["n"] + body["n"] + sum(g["n"] for g in same if g is not top)}
+    same_ids = {id(g) for g in same}
     cjk = body["ratio"] >= float(p["text_cjk_core_ratio"])
     ink_em = float(p["text_ink_em_cjk"] if cjk else p["text_ink_em_latin"])
     cues.script = "cjk" if cjk else "latin"
@@ -387,7 +409,8 @@ def _measure_text(gray: np.ndarray, cues: ScaleCues, p: dict) -> None:
     cues.body_ink_px = body["ink"] / s
     cues.body_em_px = body["ink"] / ink_em / s
     cues.body_lines = body["n"]
-    others = [g for g in info if g is not body and (g["n"] >= int(p["grid_min_lines"]) or g["w"] >= float(p["grid_min_weight"]) * total_w)]
+    others = [g for g in info if g is not body and id(g) not in same_ids and g["ink"] != body["ink"]
+              and (g["n"] >= int(p["grid_min_lines"]) or g["w"] >= float(p["grid_min_weight"]) * total_w)]
     others.sort(key=lambda g: -g["w"])
     cues.sizes_em_px = [(cues.body_em_px, body["w"] / total_w, body["n"])]
     for g in others[:4]:
@@ -456,6 +479,19 @@ def _measure_holes(gray: np.ndarray, cues: ScaleCues, p: dict) -> None:
                     continue
                 mid = (a1 + a2) / 2
                 if abs(mid - L / 2) > 0.06 * L:
+                    continue
+                # 同一欄裡還有別的同樣大小的圓、而且比孔距近（例如清單的項目符號「●」一個接一個）→ 不是打孔
+                # （ISO 838 的四孔是等距 80 mm，第三、四個孔在孔距之外，不受影響）
+                crowd = False
+                for k2 in range(len(blobs)):
+                    if k2 in (i, j):
+                        continue
+                    a3, d3, s3, _ = blobs[k2]
+                    if abs(s3 - dd) <= 0.3 * dd and abs(d3 - (d1 + d2) / 2) <= 0.5 * dd:
+                        if min(abs(a3 - a1), abs(a3 - a2)) < 0.6 * sp or a1 < a3 < a2:
+                            crowd = True
+                            break
+                if crowd:
                     continue
                 score = abs(mid - L / 2) / L + abs(d1 - d2) / dd
                 if best is None or score < best[0]:

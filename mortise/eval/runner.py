@@ -398,7 +398,7 @@ def evaluate_sample(sample: Sample, out_dir: Path, cfg: Optional[Config] = None,
                    "input_types": [r.input_type.value.value for r in run.doc.pages]})
     # ---- (a) 主評測
     acc = M.Accumulator()
-    M.compare_end_to_end(run.report, acc)
+    e2e_scale = 1.0  # 預測頁面 pt → 答案頁面 pt（見 metrics.compare_end_to_end）；答案沒有給頁寬時不換算
     _rasterized(run, acc, mp)
     try:
         rating = _feedback_rating(sample)
@@ -421,9 +421,12 @@ def evaluate_sample(sample: Sample, out_dir: Path, cfg: Optional[Config] = None,
                 pw = tp.page_width_pt or spec.page_width_pt.value / max(M.local_scale(h, c.x, c.y), 1e-12)
                 if not tp.page_width_pt:
                     truth_note = "標準答案沒有給 page_width_pt：pt 換算用系統推定的頁寬，pt 類指標僅供參考。"
+                elif tp.page_index == 0 and spec.page_width_pt.value > 0:
+                    e2e_scale = tp.page_width_pt / spec.page_width_pt.value
                 M.evaluate_page(pred, tp.elements, pw, page_layout(run, tp.page_index), None, tp.groups, tp.order, mp, acc, tp.box_count, tp.has_baseline)
         except Exception as e:  # noqa: BLE001
             result["errors"].append(_err("truth", e))
+    M.compare_end_to_end(run.report, acc, e2e_scale)
     result["evaluations"].append({"variant": "native" if native else "original", "type": etype, "metrics": acc.finalize(mp), "counts": acc.counts,
                                   "seconds": round(run.seconds, 2), "confidence": confidence_summary(run), "notes": [truth_note] if truth_note else []})
     # ---- (b) 自我監督（原生 PDF）
@@ -542,7 +545,8 @@ def _self_supervised(sample: Sample, truth_run: RunArtifacts, variant: str, job_
         M.evaluate_page(pred, truth_run.elements[i], spec.page_width_pt.value, page_layout(run, 0), page_layout(truth_run, i), params=mp, acc=acc)
         if curved:
             _curved_extra_metrics(pspec, run_store(run), page_map, w0, float(spec.working_image_size[1]), pred, truth_run.elements[i], acc)
-        M.compare_end_to_end(run.report, acc)
+        # ⑦的位置誤差是預測頁面的 pt：照片推定的頁寬和原生 PDF 不同時換成原頁面的 pt（見 metrics.compare_end_to_end）
+        M.compare_end_to_end(run.report, acc, spec.page_width_pt.value / pspec.page_width_pt.value if pspec.page_width_pt.value > 0 else 1.0)
         _rasterized(run, acc, mp)
         info["image"] = str(src) if p["save_degraded_images"] else None
         infos.append(info)

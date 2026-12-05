@@ -159,6 +159,7 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
             box = _box(tb.quad, w, el.production_line.value == "image")
             single = sum(len(pars[pid].line_ids) for pid in tb.paragraph_ids) == 1
             wrap = not (single and c["single_line_no_wrap"])
+            breaks: list[tuple[list[StyledRun], float, list[int]]] = []  # 各段（字、首行縮排、原圖每行第一個字的序號）
             for i, pid in enumerate(tb.paragraph_ids):
                 p = pars[pid]
                 p_lines = [lines[i2] for i2 in p.line_ids]
@@ -166,6 +167,7 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
                 if wrap:
                     indent = p.first_line_indent * w
                     runs = _keep_breaks(runs, lambda: _runs(p_lines, p.joiners, w, c, subs, doc_fonts, snap=False), box.w, indent, _slack_pt(c, w))
+                    breaks.append((runs, indent, _source_starts(p_lines, p.joiners)))
                 for r in runs:
                     sig = (r.font.family.value, r.size_pt.value, r.bold, r.italic, r.color.hex)
                     style_counter[sig] += len(r.text)
@@ -180,6 +182,13 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
                         role=p.role.value, source_line_count=len(p.line_ids),
                     )
                 )
+            if wrap and sps:
+                need = _fit_source_breaks(breaks, box.w)  # 原圖的斷行在原框寬裡排不下：加寬到剛好排得下（見函式說明）
+                if need is not None:
+                    d = need - box.w
+                    align = sps[0].align
+                    dx = 0.0 if align in (Align.LEFT, Align.JUSTIFY) else (-d if align == Align.RIGHT else -d / 2)
+                    box = box.model_copy(update={"x": box.x + dx, "w": need})
             if wrap:
                 # 多留一點寬度，降低目標軟體因字寬略有出入而提早折行的機率；位置依對齊方式錨定
                 slack = _slack_pt(c, w)
@@ -942,7 +951,9 @@ def _snap_size(pt: float, c: dict, source: Measured, step: str, error_pt: float 
         # 量測值最多只吸附字級的這個比例：格點是固定的 pt，量測誤差卻跟著字級等比例；不設上限的話，
         # 大頁面上幾乎每個值都會被吸到整數（最多改 0.5 pt），小頁面上又幾乎都不吸附，同一張照片只因頁面大小不同，
         # 字級就差到 2～3%，行的長度、位置跟著變（實測：A4 照片 11.27 pt 的一段在原尺寸被吸到 11 pt，有一行被判成錯位）。
-        tol = min(tol, max(c["size_snap_tolerance_pt"], c.get("size_snap_max_rel", 1.0) * pt))
+        # 上限只用比例、不再保底 size_snap_tolerance_pt（0.06 pt 是給精確擷取的浮點誤差用的；8.5 pt 的字它就是 0.7%）：
+        # 這樣不論頁面放大縮小，吸附造成的字級差都不超過這個比例。
+        tol = min(tol, c.get("size_snap_max_rel", 1.0) * pt)
     for grid in (1.0, c["size_snap_step_pt"]):
         snapped = round(pt / grid) * grid
         if abs(snapped - pt) <= tol:
@@ -1183,34 +1194,60 @@ def _slack_pt(c: dict, page_w: float) -> float:
 
 _WRAP_EPS_PT = 0.05  # 與 ai_pdf 的 wrap_epsilon_pt 相同：斷行寬度的浮點容許誤差
 _BREAK_MARGIN = 0.0025  # 比較吸附前後的斷行時，框寬前後各放寬這個比例（400 pt 寬的框約 1 pt）
-_EM_CACHE: dict[tuple, float | None] = {}
-
-
-def _em(ch: str, family: str, bold: bool) -> float | None:
-    key = (ch, family, bold)
-    if key not in _EM_CACHE:
-        from ..exporters.docx_common import text_width_pt
-
-        _EM_CACHE[key] = text_width_pt(ch, family, 1.0, bold)
-    return _EM_CACHE[key]
 
 
 def _wrap_starts(runs: list[StyledRun], width: float, indent: float) -> list[int] | None:
-    """用成品的字型（找不到就用驗證字型）把一段在 width（pt）裡貪婪斷行，回傳每行第一個字的序號。
+    """用成品的字型（找不到就用驗證字型）把一段在 width（pt）裡貪婪斷行，回傳每行第一個字的序號（exporters/wrap_window.py）。
     斷行規則與各輸出器共用的 ai_pdf._break_lines 相同。量不到字型回傳 None。"""
-    from ..exporters.ai_pdf import _break_lines
+    from ..exporters.wrap_window import wrap_starts
 
-    chars: list[tuple[str, float]] = []
-    for rn in runs:
-        size = float(rn.size_pt.value)
-        for ch in rn.text:
-            em = _em(ch, rn.font.family.value, rn.bold)
-            if em is None:
-                em = _em(ch, rn.font.verification_family, rn.bold)
-            if em is None:
-                return None
-            chars.append((ch, em * size))
-    return [a for a, _ in _break_lines(chars, width - indent, width, True)]
+    return wrap_starts(runs, width, indent)
+
+
+def _source_starts(lines: list[TextLine], joiners: list[str]) -> list[int]:
+    """原圖每一行在這一段文字（_runs 把各行接起來的字串）裡從第幾個字開始。
+    _runs 把接合字元（空白）放在下一行的開頭；貪婪斷行在空白後斷開，所以下一行從接合字元之後算起。"""
+    starts, pos = [], 0
+    for i, line in enumerate(lines):
+        if i > 0 and line.runs and i - 1 < len(joiners):
+            pos += len(joiners[i - 1])
+        starts.append(pos)
+        pos += sum(len(r.text) for r in line.runs)
+    return starts
+
+
+_SOURCE_BREAK_MAX_EM = 0.25  # 照原圖斷行加寬文字框時，最多加寬這麼多個字高（墨跡與前進寬度的差，行首行尾合計約 0.1 個字高）
+
+
+def _fit_source_breaks(paras: list[tuple[list[StyledRun], float, list[int]]], width: float) -> float | None:
+    """會換行的框：原圖的斷行用成品字型在原框寬（width，pt）裡排不下時，回傳剛好排得下的框寬；不必改或改不了回傳 None。
+
+    為什麼：框寬來自原圖這段字的墨跡外框，墨跡比字的前進寬度略窄（行首、行尾的字各有一點左右留白）；
+    最長的一行可能差不到 1 pt 就排不下，最後一個字被擠到下一行。以前只靠固定 1.5 pt 的餘裕（box_width_slack_pt）
+    碰巧蓋過去，但 1.5 pt 是絕對值，同一張圖頁面設大時餘裕相對變小就蓋不過（合成資料實測：截圖的「排版一」在 1 倍頁寬時
+    PowerPoint 排得下，0.71 與 1.41 倍時「一」被擠到下一行，PowerPoint 的分數 0.995 → 0.80；可編輯 PDF 不加餘裕，三種頁寬都擠下去）。
+    做法：各段原圖每行從第幾個字開始是已知的；用成品字型算出照原圖斷行的框寬範圍 [lo, hi)（exporters/wrap_window.window：
+    lo＝最長一行，hi＝下一個字被拉上來的寬度），框寬改成範圍的中間。只在下列條件都成立時才改：
+      (a) 原框寬排出來至少有一段和原圖斷行不同，而且原框寬比 lo 窄（只加寬、不縮窄：左右對齊的段縮窄會改變每行的寬）；
+      (b) 範圍至少有 lo 的 _BREAK_MARGIN 那麼寬（太窄的話輸出器的字寬差一點就會換行，加寬也沒有用）；
+      (c) 加寬的量不超過最大字級的 _SOURCE_BREAK_MAX_EM 倍（差更多表示字級量錯，不靠加寬遮掩）。
+    用的都是比例，與頁面大小無關。"""
+    from ..exporters.wrap_window import window
+
+    if not paras:
+        return None
+    current = [_wrap_starts(runs, width + _WRAP_EPS_PT, indent) for runs, indent, _ in paras]
+    if any(cur is None for cur in current) or all(cur == starts for cur, (_, _, starts) in zip(current, paras)):
+        return None  # 量不到字型，或原框寬已經照原圖斷行
+    size = max(float(r.size_pt.value) for runs, _, _ in paras for r in runs) if any(runs for runs, _, _ in paras) else 0.0
+    got = window(paras, 2 * _SOURCE_BREAK_MAX_EM * size)
+    if got is None:
+        return None
+    lo, hi = got
+    need = (lo + hi) / 2
+    if lo <= width or hi - lo < _BREAK_MARGIN * lo or need - width > _SOURCE_BREAK_MAX_EM * size:
+        return None
+    return need
 
 
 def _keep_breaks(runs: list[StyledRun], unsnapped, width: float, indent: float, slack: float) -> list[StyledRun]:

@@ -701,8 +701,11 @@ def is_rasterized(el: ElementList, aspect: float, params: dict | None = None) ->
     return False
 
 
-def compare_end_to_end(report: Optional[FidelityReport], acc: Accumulator | None = None) -> Accumulator:
-    """端到端：取自還原度報告。"""
+def compare_end_to_end(report: Optional[FidelityReport], acc: Accumulator | None = None, scale: float = 1.0) -> Accumulator:
+    """端到端：取自還原度報告。
+    scale：報告裡的 pt（預測的頁面）換成標準答案頁面 pt 的比例（答案頁寬 ÷ 預測頁寬）。照片的頁面大小是推定的，
+    推得比答案小，位置誤差的 pt 數就跟著變小（看起來比較好），推得大就變大；換成答案的尺度才公平。
+    比例類指標（文字、斷行相符）與頁面大小無關，不換算。原生 PDF 的預測頁寬就是答案，比例是 1，數值不變。"""
     acc = acc or Accumulator()
     if report is None:
         return acc
@@ -712,7 +715,7 @@ def compare_end_to_end(report: Optional[FidelityReport], acc: Accumulator | None
     boxes = [e for p in report.pages for e in p.elements if e.kind == "text_box"]
     tm = [e.text_match for e in boxes if e.text_match is not None]
     lm = [e.linebreak_match for e in boxes if e.linebreak_match is not None]
-    pe = [e.position_error_pt for e in boxes if e.position_error_pt is not None]
+    pe = [e.position_error_pt * scale for e in boxes if e.position_error_pt is not None]
     acc.value("e2e_text_match", _safe_div(sum(tm), len(tm)) if tm else None)
     acc.value("e2e_linebreak_match", _safe_div(sum(lm), len(lm)) if lm else None)
     acc.value("e2e_position_error_pt", _mean(pe))
