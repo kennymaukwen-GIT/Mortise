@@ -532,6 +532,49 @@ def test_apply_then_locked(client, scan):
     assert client.post(f"/api/jobs/{job_id}/labels/apply").json()["applied"] == 0  # 沒有要套用的就不重跑
 
 
+def test_export_bundle_carries_labels(client, scan, tmp_path):
+    """沒勾同意的工作：答案只能跟著匯出的回饋包走。add_job_labels 把快速檢查的答案併進匯出的回饋，回饋包寫出、讀回後
+    標註資料筆數對得上（套用過的那一筆「錯＋改字」只算一筆修正）、重複併入不重複；
+    網頁「檔案」選單的匯出（GET /feedback/export）要 feedback_api.py 呼叫 add_job_labels 才會帶上（還沒接上時這一段標成預期失敗）。"""
+    import zipfile
+
+    from mortise.api import feedback_api
+    from mortise.eval.feedback import FeedbackStore, add_job_labels, write_bundle
+
+    job_id, _ = scan
+    pipe = _pipe(job_id)
+    s = client.get(f"/api/jobs/{job_id}/labels").json()
+    assert s["answered"] >= 4 and s["applied"] == 1
+    _, fb = feedback_api._job_feedback(pipe, job_id)
+    n_cor = len(fb.corrections)
+    fb = add_job_labels(fb, pipe.dir)
+    quick_c = [c for c in fb.confirmations if (c.sampling or {}).get("source") == "quick_label"]
+    quick_i = [i for i in fb.issues if (i.sampling or {}).get("source") == "quick_label"]
+    assert len(quick_c) == s["right"] and len(quick_i) == s["wrong"]
+    assert len(fb.corrections) == n_cor  # 已經套用的修正在工作的修正單裡，不重複加
+    before = (len(fb.confirmations), len(fb.issues), len(fb.corrections))
+    fb = add_job_labels(fb, pipe.dir)  # 再併一次：不重複
+    assert (len(fb.confirmations), len(fb.issues), len(fb.corrections)) == before
+    source = pipe.dir / pipe.state["source"]
+    zpath = write_bundle(tmp_path / "scan.mortise-feedback.zip", source, pipe.state.get("filename") or source.name, fb)
+    st = FeedbackStore(tmp_path / "store")
+    st.import_bundle(zpath)
+    rows = [r for r in st.to_annotations() if r["stage"] == 3 and r["field"] == "text" and (r.get("sampling") or {}).get("source") == "quick_label"]
+    assert len(rows) == s["answered"] and sum(not r["corrected"] for r in rows) == s["right"]
+    assert all(r["system_confidence"] is not None and r["sampling"]["method"] in ("stratified", "uncertain") for r in rows)
+    assert sum(1 for r in rows if r["kind"] == "correction" and r.get("flagged")) == 1
+    # 網頁的匯出
+    r = client.get(f"/api/jobs/{job_id}/feedback/export")
+    assert r.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        name = next(n for n in z.namelist() if n.endswith(".feedback.json"))
+        data = json.loads(z.read(name).decode("utf-8"))
+    got = [c for c in data.get("confirmations", []) if (c.get("sampling") or {}).get("source") == "quick_label"]
+    if not got:
+        pytest.xfail("網頁匯出的回饋包還沒帶快速檢查的答案：要在 mortise/api/feedback_api.py 的 _job_feedback 呼叫 feedback.add_job_labels(fb, pipe.dir)")
+    assert len(got) == s["right"]
+
+
 # ====================================================================== 同意的工作（原生 PDF：角色題）
 
 

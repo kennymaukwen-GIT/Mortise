@@ -184,6 +184,8 @@ async function story(page, tag, input) {
   const entry = page.getByTestId("ql-entry");
   await entry.waitFor({ timeout: 20000 });
   await page.waitForFunction(() => !document.querySelector(".viewer .spinner"), null, { timeout: 30000 });
+  // 手機上轉完時畫面停在「轉換」按鈕那裡，入口在上面的預覽區：捲回去再截圖（使用者也是往上捲回去看結果）
+  await entry.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await shot(page, `${tag}-01-entry`);
   const tOpen = Date.now();
   await entry.click();
