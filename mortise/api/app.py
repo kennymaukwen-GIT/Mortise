@@ -1001,6 +1001,9 @@ def post_feedback(job_id: str, fb: FeedbackIn) -> dict[str, Any]:
 
 
 app.include_router(feedback_router)  # GET /api/jobs/{id}/feedback、/feedback/export、/api/engine（見 feedback_api.py）
+from .labeling import router as labeling_router  # noqa: E402
+
+app.include_router(labeling_router)  # 快速檢查：/label-queue、/pages/{n}/crop、/labels（見 labeling.py）
 
 
 # ====================================================================== 下載與刪除

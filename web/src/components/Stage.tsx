@@ -19,6 +19,7 @@ import { PageReportDialog } from "./Feedback";
 import { Alert, Camera, ChevronLeft, ChevronRight, Close, Corners, Grid, Info, More, Pencil, Upload } from "./Icons";
 import { onMenuKeyDown, PopoverPanel, usePopoverDismiss } from "./Popover";
 import { QuadEditor, reasonKey } from "./QuadEditor";
+import { QuickLabel, QuickLabelEntry } from "./QuickLabel";
 import { preload, SmartImg } from "./SmartImg";
 import { Viewer, type ViewerRenderInfo } from "./Viewer";
 
@@ -285,6 +286,7 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
   const [geo, setGeo] = useState<{ key: string; data: PageGeometry | null; status: "loading" | "ready" | "error" | "pending" } | null>(null);
   const [pageMenu, setPageMenu] = useState(false);
   const [pageReport, setPageReport] = useState<number | null>(null);
+  const [quick, setQuick] = useState(false); // 快速檢查（全螢幕，QuickLabel.tsx）
   const pageMenuBtn = useRef<HTMLButtonElement>(null);
   const pageMenuPanel = useRef<HTMLDivElement>(null);
   const reviewBarBtn = useRef<HTMLButtonElement>(null);
@@ -319,6 +321,7 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
   useEffect(() => {
     setAdjust(null);
     setPageReport(null);
+    setQuick(false);
   }, [state.jobId]);
 
   // Page geometry (where the paper is in the photo) for the page on screen, when it is needed.
@@ -588,6 +591,8 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
     }
   }
   const canAdjust = isDone && canAdjustPage(page, state.jobFilename);
+  // 「快速檢查」的入口：處理完、沒有在拉四角或編輯、也沒有要先確認四角的黃色提示時
+  const quickEntry = isDone && !adjusting && !prog.background && !state.editMode && !review && view !== "overlay";
 
   return (
     <section
@@ -634,7 +639,7 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
           aspect={aspect}
           resetKey={`${index}:${view === "original" ? "o" : "r"}:${state.jobId ?? "local"}:${state.doc?.id ?? 0}`}
           label={t("nav.pageLabel", { n: index + 1, total })}
-          inset={{ top: isDone ? 72 + (renderNote || scoreNone ? 46 : 0) + (review ? 58 : 0) : 24, right: 24, bottom: (showNav ? 76 : 24) + (thumbs ? 112 : 0), left: 24 }}
+          inset={{ top: isDone ? 72 + (renderNote || scoreNone ? 46 : 0) + (review ? 58 : 0) + (quickEntry ? 54 : 0) : 24, right: 24, bottom: (showNav ? 76 : 24) + (thumbs ? 112 : 0), left: 24 }}
           disabled={busy}
         >
           {(info) => <div className={"page-sheet" + (view === "compare" && isDone ? " page-sheet--compare" : "")}>{content!(info)}</div>}
@@ -744,7 +749,7 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
         </div>
       )}
 
-      {isDone && !adjusting && (review || renderNote || scoreNone || view === "overlay" || (state.editMode && view === "result")) && (
+      {isDone && !adjusting && (review || quickEntry || renderNote || scoreNone || view === "overlay" || (state.editMode && view === "result")) && (
         <div className="stage-notes">
           {review && (
             <button type="button" className="review-bar" data-testid="review-bar" onClick={() => startAdjust(review!.page, "bar")} ref={reviewBarBtn}>
@@ -753,6 +758,7 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
               <span className="review-bar__action">{review.page === index + 1 ? t("review.action") : t("review.go", { n: review.page })}</span>
             </button>
           )}
+          {quickEntry && <QuickLabelEntry onOpen={() => setQuick(true)} />}
           {view === "overlay" && <p className="stage-note">{t("view.overlayHint")}</p>}
           {state.editMode && view === "result" && (
             <p className="stage-note" aria-live="polite">
@@ -1002,6 +1008,8 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
           }}
         />
       )}
+
+      {quick && isDone && state.jobId && <QuickLabel jobId={state.jobId} onClose={() => setQuick(false)} onApply={onCorrect} />}
     </section>
   );
 }

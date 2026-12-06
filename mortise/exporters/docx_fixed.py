@@ -278,7 +278,7 @@ def _fit_lines(item, paras, spacing, widths: list[float], ctx: Ctx, latin: str, 
     return out
 
 
-def _break_safe_width(item, paras, spacing, lefts: list[float], ww: float, ctx: Ctx, latin: str, params: dict) -> float:
+def _break_safe_width(item, paras, spacing, lefts: list[float], ww: float, ctx: Ctx, latin: str, params: dict) -> tuple[float, list[float]]:
     """靠左（或左右對齊）的換行框：框寬放在兩個界線的中間，斷行才不會因為一點點字寬差就改變。
 
     為什麼：⑤給會換行的框多留了一點寬度（settings.box_width_slack_pt），防止目標軟體的字略寬時提早折行；
@@ -288,25 +288,45 @@ def _break_safe_width(item, paras, spacing, lefts: list[float], ww: float, ctx: 
 
     做法：用寫入的字型在原圖的框寬（⑤的框寬扣掉多留的寬度，也就是 PDF、SVG 斷行用的寬度）模擬斷行（docx_common.break_interval），
     得到最長一行的寬 lo 與「這一行＋下一個字」最窄的寬 hi；框寬比兩者的中點寬時改成中點：兩邊都留一樣多的餘裕。
-    lo、hi 都跟著字級等比例，所以斷行與頁面大小無關。只會縮窄、不會加寬；靠左的字位置不變。量不到字型就不動。"""
+    lo、hi 都跟著字級等比例，所以斷行與頁面大小無關。只會縮窄、不會加寬；靠左的字位置不變。量不到字型就不動。
+
+    同一個框裡有好幾段時，各段的範圍不一樣，共同的範圍可能很窄（實測：截圖投影片兩段內文，共同範圍只有字寬的 0.5%，
+    頁寬 0.71 倍時每邊只剩 0.77 pt，LibreOffice 的字寬和這裡量的差一點就把下一段的「English」拉上一行）。
+    所以框寬定案後，靠左的段落如果框寬超過它自己範圍的中點，就用段落右縮排把它的可用寬度改成自己的中點：每一段都留到最多餘裕。
+    回傳（框寬, 各段的右縮排 pt）。"""
     m = params["wrap_margin_pt"]
     ref = item.box.w * ctx.scale - params.get("box_slack_pt", 0.0) * ctx.scale + 0.05  # 0.05：同 ai_pdf 的 wrap_epsilon_pt
-    lo_all, hi_all = 0.0, float("inf")
+    none = [0.0] * len(paras)
+    per: list = []
     for sp, sv, lf in zip(paras, spacing, lefts):
         if not sp.runs:
+            per.append(None)
             continue
         got = break_interval(sp, ref - lf, ctx, latin, sv)
         if got is None:
-            return ww
-        lo, hi = got
-        lo_all, hi_all = max(lo_all, lo + lf + m), min(hi_all, hi + lf + m)
-    if hi_all == float("inf") or lo_all >= hi_all:
-        return ww
-    mid = (lo_all + hi_all) / 2
-    if ww <= mid + 0.01:
-        return ww
-    ctx.degrade(item.id, "框寬", f"下一個字只差 {hi_all - ww:.2f} pt 就會被拉上一行：框寬從 {ww:.2f} 改成 {mid:.2f} pt（放不下與被拉上來兩邊各留 {(hi_all - lo_all) / 2:.2f} pt）", False)
-    return mid
+            return ww, none
+        per.append((got[0] + lf + m, got[1] + lf + m))
+    valid = [x for x in per if x is not None]
+    if not valid:
+        return ww, none
+    lo_all, hi_all = max(a for a, _ in valid), min(b for _, b in valid)
+    if lo_all < hi_all:
+        mid = (lo_all + hi_all) / 2
+        if ww > mid + 0.01:
+            ctx.degrade(item.id, "框寬", f"下一個字只差 {hi_all - ww:.2f} pt 就會被拉上一行：框寬從 {ww:.2f} 改成 {mid:.2f} pt（放不下與被拉上來兩邊各留 {(hi_all - lo_all) / 2:.2f} pt）", False)
+            ww = mid
+    rights = []
+    for sp, x in zip(paras, per):
+        r = 0.0
+        if x is not None and sp.align == Align.LEFT and len(valid) > 1:
+            own = (x[0] + x[1]) / 2
+            if ww > own + 0.05:
+                r = ww - own
+        rights.append(r)
+    if any(rights):
+        ctx.degrade(item.id, "右縮排", "框裡各段的斷行安全寬度不同：靠左的段落用右縮排放在自己範圍的中點（" +
+                    "、".join(f"{r:.2f}" for r in rights) + " pt）", False)
+    return ww, rights
 
 
 def _bullets_left(item, paras: list, ctx: Ctx) -> list:
@@ -626,14 +646,15 @@ def _add_page(docx_doc, page: StyledPage, ctx: Ctx, styles: dict[str, WordStyle]
                     ctx.degrade(item.id, "字距", "寫入的字型比量測用的字型寬：緊縮字距抵消字寬差，換行位置才與原圖一樣（框不會多一行而蓋到下一個框）", False)
                 if params["fit_source_lines"] and wr and not rot:
                     spacing = _fit_lines(item, seg, spacing, widths, ctx, latin, params)
+                rights = [0.0] * len(seg)
                 if params["break_safe_width"] and wr and not rot and all(sp.align in (Align.LEFT, Align.JUSTIFY) for sp in seg):
-                    ww = _break_safe_width(item, seg, spacing, lefts, ww, ctx, latin, params)
-                    widths = [ww - lf for lf in lefts]
+                    ww, rights = _break_safe_width(item, seg, spacing, lefts, ww, ctx, latin, params)
+                    widths = [ww - lf - rt for lf, rt in zip(lefts, rights)]
                 if not rot:
                     _check_page_bottom(item, seg, spacing, yy, hh, widths, H, ctx, latin)
                 blocks = [build_paragraph(sp, ctx, item.id, latin, ea, styles.get(sp.style_id or ""), align_override=align_override, run_spacing=sv,
-                                          left_tw=twip(lf) if lf > 0.05 else 0)
-                          for sp, sv, lf in zip(seg, spacing, lefts)]
+                                          left_tw=twip(lf) if lf > 0.05 else 0, right_tw=twip(rt) if rt > 0.05 else 0)
+                          for sp, sv, lf, rt in zip(seg, spacing, lefts, rights)]
                 fb = vml_textbox_fallback(blocks, x=xx, y=yy, w=ww, h=hh, rot=rot, z_index=rel[0] + 2) if params["vml_fallback"] else None
                 place(textbox_wsp(blocks, ww, hh, rot, wr, params["textbox_autofit"]), URI_WPS, name, xx, yy, ww, hh, rot, behind, True, fb)
             expect_texts.extend("".join(r.text for r in sp.runs) for sp in item.paragraphs)

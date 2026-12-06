@@ -102,7 +102,12 @@ DEFAULT_PARAMS = {
     "newspaper_top_tolerance_lines": 1.5,  # 各欄上緣相差不超過內文行高的這麼多倍
     "newspaper_size_tolerance": 0.1,  # 欄裡每段字級和中位數相差不超過這個比例（標題字級不同）
     "builtin_headings": True,  # 標題角色對到內建「標題 N」樣式
-    "min_margin_pt": 18.0,  # 推算出的邊界下限（pt）
+    "min_margin_pt": 18.0,  # 每頁從新頁開始、下邊界留到頁尾時（bottom_room）的下限（pt）
+    # 照內容推算的上、左、右、下邊界的下限（pt）。以前同樣用 min_margin_pt（18 pt）：照片裁得貼近紙邊時，內容離紙邊不到 18 pt，
+    # 邊界被撐開、版心變窄，整頁重新換行；同一張照片頁面設大一點就撐不開，分數只因頁面大小就從 0.23 跳到 0.80
+    # （實測：彎曲紙張照片 Word 可重排，頁寬 0.71／1／1.41／2 倍：0.23／0.38／0.65／0.81；改成 0 後 0.66／0.71／0.73／0.81）。
+    # 原圖的內容本來就排在那裡，照原樣放才不會換行錯；內容離紙邊夠遠的文件（原生 PDF 常見的 1 英吋邊界）不受影響。
+    "measured_margin_floor_pt": 0.0,
     "max_margin_ratio": 0.4,  # 推算出的邊界上限（頁寬或頁高的比例）
     "column_max_width_ratio": 0.6,  # 寬度小於版心此比例的文字框才可能是一欄
     "column_min_height_ratio": 0.2,  # 每一欄的高度至少佔頁高此比例
@@ -1442,7 +1447,7 @@ def export(doc: StyledDoc, basename: str, cfg: Config, store: Store) -> OutputFi
             ys0 += [_box_top(t, page.page_index, ctx, s) for t in page.text_boxes if _main_paras(t)]
 
     def clamp(v: float, dim: float) -> float:
-        return min(max(v, params["min_margin_pt"]), params["max_margin_ratio"] * dim)
+        return min(max(v, params["measured_margin_floor_pt"]), params["max_margin_ratio"] * dim)
 
     left = clamp(min(xs0, default=72.0), W)
     right = clamp(W - max(xs1, default=W - 72.0), W)

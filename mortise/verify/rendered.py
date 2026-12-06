@@ -115,12 +115,11 @@ def verify_pdf(path: str, fmt: OutputFormat, specs: list[PageSpec], elements: li
                 continue
             sim: Optional[float] = None
             got: list[TextLine] = []
-            width = sp.width_pt
             if i < n and (by_position or same_pages):
                 reader = pdf.PageReader(pdoc, i)
                 try:
                     image = reader.render(verify_dpi(float(vc.get("render_dpi", 100)), sp, spec, cfg))
-                    got, width = read[i] if i in read else read_page(reader, i, cfg)
+                    got = (read[i] if i in read else read_page(reader, i, cfg))[0]
                 finally:
                     reader.close()
                 if spec is not None:
@@ -136,7 +135,9 @@ def verify_pdf(path: str, fmt: OutputFormat, specs: list[PageSpec], elements: li
                         issues.append(Issue(severity=Severity.WARNING, code="low_similarity", message=f"{label}渲染後與原圖的相似度 {sim:.3f}，低於合格線 {similarity_pass}。"))
             good = 0
             if by_position:
-                assigned = _assign(got, sp, width)
+                # 同上：用成品文件的頁寬，不用讀回的頁寬（Word 超過 22 英吋整頁等比縮小時，讀回的頁寬會小一個比例，
+                # 每一行都會被分到偏左上方的別的框。實測：A4 照片頁寬 2 倍（高 1684 pt）時 Word 有 13 個框判成文字不一致或找不到）
+                assigned = _assign(got, sp, sp.width_pt)
                 for key, want in expected.items():
                     slot = key[0] if key[1] is None else f"{key[0]}#{key[1][0]},{key[1][1]}"
                     lines = sorted(assigned.get(slot, []), key=lambda t: (round(t.baseline[0].y, 4), t.baseline[0].x))

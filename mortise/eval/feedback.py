@@ -62,6 +62,22 @@
   另外「被修正的」與「沒被修正的」（看過、確認是對的）各至少 calib_min_each 筆才建表：只有修正、沒有確認的資料
   有選擇偏差（只看到錯的，會把任何信心值都校準成 0），反過來也一樣。
 
+五、快速檢查（2026-12 追加；網頁的「快速檢查」，api/labeling.py）：系統挑題、使用者判斷對錯。
+  回答存在工作目錄 labels/labels.json（隨工作刪除），轉成回饋時沿用上面的格式（labels_feedback_items）：
+    「對」→ confirmations（③文字行：target_stage 3、field text；④段落角色：4、role），附系統值與信心值快照；
+    「錯」→ issues（correct = false，另有選填的 target_stage、field：標註資料用這個階段與欄位，不是整個元素）；
+    「錯」而且打了正確的字（或選了正確的角色）→ 另一張使用者修正單（信心值 1.0）。同一個目標的「錯」與修正，
+      標註資料只算一筆修正（_merge_targeted_flags），不會在校準時被算成兩次錯。
+  每筆確認與標錯都帶 sampling（選填）：
+    {"source": "quick_label", "question_id", "answer_id", "kind"（text_line／table_cell／role），
+     "method": "uncertain"（挑最沒把握的）或 "stratified"（依信心區間分層隨機抽的），
+     "stratum"（例如 "text:0.70-0.85"）, "stratum_size"（那一層當時可以出的題數）, "stratum_rank"（在那一層隨機順序裡的位置）,
+     "inclusion_probability"（抽到的機率，傾向分數：分層抽的是 (位置 + 1) ÷ 層的大小；挑最沒把握的是 1，不是隨機的）, "u"（隨機數）}
+  為什麼要分層：只挑最沒把握的題目，高信心的區間幾乎沒有樣本，校準表會只靠低信心的資料外插；而且挑題若用了信心值以外的線索，
+  同一個信心值底下挑到的也會比較常錯。所以每次出題混入一部分「在每個信心區間隨機抽」的題目（比例見 api/labeling.py 的 DEFAULT_PARAMS），
+  calibration_from_labels(mode="stratified") 只用這些題目、以 1 ÷ 抽到的機率加權建表，輸出格式與 calibration_from_annotations 相同。
+  已知限制：「跳過」與使用者先在別處改過的元素不再出題（視為與對錯無關的缺漏）；抽到的機率是依當時的層大小算的近似值。
+
 已知限制：
 - 只有「明確」的修正與確認才算數；使用者看過但沒動的欄位不會自動當成正確（那會讓可靠度偏高）。
 - resolve_value 是通用的產物搜尋：同一元素下有多個同名欄位（例如一行有多個樣式段的字型）時取第一個（文字除外，見上）。
@@ -168,6 +184,7 @@ class Confirmation:
     comment: str = ""
     system_value: Any = None
     system_confidence: Optional[float] = None
+    sampling: Optional[dict] = None  # （選填，2026-12 追加）快速檢查的抽題方式與機率（見開頭「五」）；沒有就不寫
 
 
 @dataclass
@@ -181,6 +198,11 @@ class FlaggedIssue:
     correct: Optional[bool] = None  # False：使用者說這個元素是錯的；None：只是整頁的標籤或意見
     system_value: Any = None  # （選填）被標錯的元素當時的值（文字框是它的字）
     system_confidence: Optional[float] = None  # （選填）被標錯的元素當時的信心值（⑦報告的元素信心值）
+    # （選填，2026-12 追加，快速檢查用）錯的是哪個階段的哪個欄位（例如③的 text、④的 role）與抽題方式。
+    # 有 target_stage 與 field 時，標註資料用這個階段與欄位（不是整個元素）；沒有就照舊（④的 element）。見開頭「五」
+    target_stage: Optional[int] = None
+    field: Optional[str] = None
+    sampling: Optional[dict] = None
 
 
 def is_element_flag(i: "FlaggedIssue") -> bool:
@@ -193,6 +215,7 @@ TAGS = {
     "text_wrong": "字認錯了", "font_wrong": "字型不對", "size_wrong": "字的大小不對", "color_wrong": "顏色不對",
     "position_wrong": "位置不對", "missing": "少了東西", "extra": "多了東西", "table_wrong": "表格不對",
     "layout_broken": "版面亂掉", "corners_wrong": "紙張四角找錯", "other": "其他",
+    "role_wrong": "段落的角色不對（例如標題被當成內文）",  # 2026-12 追加：快速檢查的④角色題
 }
 
 
@@ -223,12 +246,13 @@ class Feedback:
             cors.append(d)
         out = {"schema": SCHEMA, "sample": self.sample, "feedback_id": self.feedback_id, "author": self.author, "created": self.created,
                "comments": self.comments, "page_ratings": [asdict(r) for r in self.page_ratings], "corrections": cors,
-               "confirmations": [asdict(c) for c in self.confirmations]}
+               "confirmations": [{k: v for k, v in asdict(c).items() if v is not None or k != "sampling"} for c in self.confirmations]}
         # 追加的選填欄位：沒有內容就不寫，舊格式的檔案存回去仍是原樣（feedback_id 也不變）
         if missing:
             out["snapshot_missing"] = missing
         if self.issues:
-            out["issues"] = [{k: v for k, v in asdict(i).items() if v is not None or k not in ("system_value", "system_confidence")} for i in self.issues]
+            out["issues"] = [{k: v for k, v in asdict(i).items() if v is not None or k not in ("system_value", "system_confidence", "target_stage", "field", "sampling")}
+                             for i in self.issues]
         if self.job:
             out["job"] = self.job
         if self.exported_with:
@@ -499,6 +523,7 @@ class FeedbackStore:
         seen: set[tuple[str, str]] = set()
         seen_rows: dict[tuple, int] = {}  # 確認與標錯依內容去重：（樣本、種類、階段、頁、元素、欄位）→ rows 的位置
         user_values: dict[str, dict[tuple, Any]] = {}
+        targeted: list[tuple] = []  # 指明階段與欄位的「錯」（快速檢查）：最後和同一目標的修正合併成一筆（見迴圈後面）
 
         def add_once(key: tuple, row: dict[str, Any]) -> None:
             """同一個確認或標錯從兩個來源進來時只算一次；後來的有信心值、先前的沒有時換成後來的。"""
@@ -558,8 +583,18 @@ class FeedbackStore:
                     add_once((s, "confirmation", c.target_stage, c.page_index, c.element_id, c.field),
                              {"sample": s, "page_index": c.page_index, "stage": c.target_stage, "element_id": c.element_id, "field": c.field,
                               **sv, "correct_value": sv["system_value"], "corrected": False, "kind": "confirmation",
-                              "feedback_id": fb.feedback_id, "instruction": c.comment})
+                              "feedback_id": fb.feedback_id, "instruction": c.comment, **({"sampling": dict(c.sampling)} if c.sampling else {})})
                 for i in fb.issues:  # 「這個元素是錯的」：元素層級的負面資料（和確認同一個階段與欄位，校準時可以一起看）
+                    if i.target_stage is not None and i.field and i.correct is False:
+                        # 2026-12 追加（快速檢查）：指明了階段與欄位的「錯」，標註資料就用那個階段與欄位（見開頭「五」）
+                        snap = {"system_value": i.system_value, "system_confidence": i.system_confidence} if i.system_value is not None or i.system_confidence is not None else None
+                        sv = system(int(i.target_stage), str(i.field), i.element_id, i.page_index, snap)
+                        key = (s, "flag", int(i.target_stage), i.page_index, i.element_id, str(i.field))
+                        add_once(key, {"sample": s, "page_index": i.page_index, "stage": int(i.target_stage), "element_id": i.element_id, "field": str(i.field),
+                                       **sv, "correct_value": None, "corrected": True, "kind": "flag", "feedback_id": fb.feedback_id,
+                                       "instruction": "、".join(i.tags) + (f"：{i.comment}" if i.comment else ""), **({"sampling": dict(i.sampling)} if i.sampling else {})})
+                        targeted.append(key)
+                        continue
                     if not is_element_flag(i):
                         continue
                     snap = {"system_value": i.system_value, "system_confidence": i.system_confidence} if i.system_value is not None or i.system_confidence is not None else None
@@ -568,6 +603,8 @@ class FeedbackStore:
                              {"sample": s, "page_index": i.page_index, "stage": 4, "element_id": i.element_id, "field": "element",
                               **sv, "correct_value": None, "corrected": True, "kind": "flag", "feedback_id": fb.feedback_id,
                               "instruction": "、".join(i.tags) + (f"：{i.comment}" if i.comment else "")})
+        if targeted:
+            rows = _merge_targeted_flags(rows, seen_rows, targeted)
         return rows
 
     def write_annotations(self, path: Path, resolver: Optional[Callable[[str], Any]] = None) -> int:
@@ -952,3 +989,207 @@ def calibration_from_annotations(annotations: list[dict[str, Any]], stage: Optio
             and (field_name is None or r["field"] == field_name)]
     scope = "all" if stage is None and field_name is None else f"{stage if stage is not None else '*'}:{field_name or '*'}"
     return build_calibration([(r["system_confidence"], not r["corrected"]) for r in rows], params, scope)
+
+
+# ====================================================================== 五、快速檢查（2026-12 追加）
+
+
+def _merge_targeted_flags(rows: list[dict[str, Any]], seen_rows: dict[tuple, int], targeted: list[tuple]) -> list[dict[str, Any]]:
+    """快速檢查的「錯」（指明階段與欄位的 issue）和同一個目標的修正（使用者打了正確的字，套用後的修正單或還沒套用的修正）
+    是同一個判斷：只留修正那一筆，把抽題方式（sampling）搬過去，免得校準時同一個錯誤算兩次。
+    頁面尺寸（size）的修正是整份文件的（沒有頁碼），比對時不看頁碼。"""
+
+    def tkey(r: dict[str, Any]) -> tuple:
+        return (r["sample"], r["stage"], None if r["field"] == "size" else r.get("page_index"), r.get("element_id"), r["field"])
+
+    corr: dict[tuple, int] = {}
+    for n, r in enumerate(rows):
+        if r.get("kind") == "correction":
+            corr.setdefault(tkey(r), n)  # 同一個目標改了好幾次：第一次才是對系統判斷的修正
+    drop: set[int] = set()
+    for key in targeted:
+        i = seen_rows.get(key)
+        if i is None or i in drop:
+            continue
+        flag = rows[i]
+        j = corr.get(tkey(flag))
+        if j is None:
+            continue
+        c = rows[j]
+        if flag.get("sampling") and not c.get("sampling"):
+            c["sampling"] = flag["sampling"]
+        if c.get("system_confidence") is None and flag.get("system_confidence") is not None:
+            c.update({"resolved": flag.get("resolved", True), "system_value": flag.get("system_value"), "system_confidence": flag.get("system_confidence")})
+        c["flagged"] = True
+        drop.add(i)
+    return [r for n, r in enumerate(rows) if n not in drop]
+
+
+LABELS_SCHEMA = "mortise.labels/1"
+LABELS_FILE = Path("labels") / "labels.json"  # 工作目錄裡快速檢查的回答（隨工作在保留期限後刪除）
+LABEL_TAGS = {"text": "text_wrong", "role": "role_wrong"}  # 「錯」的標籤（依欄位）
+
+
+def job_labels(job_dir: Path) -> dict[str, Any]:
+    """工作目錄裡快速檢查的回答（api/labeling.py 寫的 labels/labels.json）；沒有就回空的。"""
+    try:
+        data = json.loads((Path(job_dir) / LABELS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _value_key(v: Any) -> str:
+    return json.dumps(_jsonable(v), sort_keys=True, ensure_ascii=False, default=str)
+
+
+def label_correction_key(page_index: Optional[int], element_id: Optional[str], field_name: str, value: Any) -> tuple:
+    """判斷一筆快速檢查的修正是不是已經套用（工作的修正單裡有同一頁、同一元素、同一欄位、同一個值的使用者修正）。"""
+    return (page_index, element_id, field_name, _value_key(value))
+
+
+def labels_feedback_items(labels: dict[str, Any], applied: Iterable[Correction] = ()) -> dict[str, Any]:
+    """快速檢查的回答 → 回饋格式（mortise.feedback/1）的項目：
+      「對」→ confirmations（附系統值與信心值快照、抽題方式 sampling）；
+      「錯」→ issues（correct = false、target_stage 與 field、快照、sampling；標籤 text_wrong 或 role_wrong）；
+      「錯」而且使用者給了正確答案（打了字、選了角色）→ 另外一張使用者修正單（信心值 1.0）。
+    已經套用的修正（applied 裡有同一頁、同一元素、同一欄位、同一個值的使用者修正）不再列：它已經在工作的修正單裡。
+    「跳過」不變成任何資料。回傳 {"confirmations": [dict], "issues": [dict], "corrections": [Correction], "snapshots": {修正單 id: 快照}}。"""
+    done = {label_correction_key(c.page_index, c.element_id, c.field, c.new_value) for c in applied
+            if getattr(c.source, "value", c.source) == CorrectionSource.USER.value}
+    confs: list[dict[str, Any]] = []
+    issues: list[dict[str, Any]] = []
+    pending: list[Correction] = []
+    snaps: dict[str, dict[str, Any]] = {}
+    for a in labels.get("answers") or []:
+        q = a.get("question") if isinstance(a, dict) else None
+        ans = a.get("answer") if isinstance(a, dict) else None
+        if not isinstance(q, dict) or ans not in ("right", "wrong") or q.get("target_stage") is None or not q.get("field"):
+            continue
+        stage, fld = int(q["target_stage"]), str(q["field"])
+        samp = {**(q.get("sampling") or {}), "source": "quick_label", "question_id": q.get("id"), "kind": q.get("kind"), "answer_id": a.get("answer_id")}
+        page, eid = q.get("page_index"), q.get("element_id")
+        snap = {"system_value": q.get("system_value"), "system_confidence": q.get("confidence")}
+        if ans == "right":
+            confs.append({k: v for k, v in asdict(Confirmation(target_stage=stage, field=fld, element_id=eid, page_index=page, sampling=samp, **snap)).items()})
+            continue
+        issues.append(asdict(FlaggedIssue(page_index=page, element_id=eid, tags=[LABEL_TAGS.get(fld, "other")], correct=False,
+                                          target_stage=stage, field=fld, sampling=samp, **snap)))
+        value = a.get("value")
+        if value is None or (isinstance(value, str) and not value.strip()) or _value_key(value) == _value_key(q.get("system_value")):
+            continue  # 說錯了但沒給答案（或給的和系統一樣）：只記「錯」
+        if label_correction_key(page, eid, fld, value) in done:
+            continue
+        cid = "lbl-" + _digest(q.get("id"), fld, value)[:10]
+        pending.append(Correction(id=cid, target_stage=stage, page_index=page, element_id=eid, field=fld, new_value=value, source=CorrectionSource.USER))
+        snaps[cid] = dict(snap)
+    return {"confirmations": confs, "issues": issues, "corrections": pending, "snapshots": snaps}
+
+
+def is_label_item(item: Any) -> bool:
+    """回饋檔裡的一筆確認或標錯是不是快速檢查來的（sampling.source = quick_label）。"""
+    return isinstance(item, dict) and isinstance(item.get("sampling"), dict) and item["sampling"].get("source") == "quick_label"
+
+
+def add_job_labels(fb: Feedback, job_dir: Path) -> Feedback:
+    """把工作目錄裡快速檢查的回答併進一份回饋（匯出回饋包時用：api/feedback_api.py 的 _job_feedback 在 feedback_from_job 之後呼叫）。
+    還沒套用的修正也放進去（id 以 lbl- 開頭，附系統值快照）；已經套用的在 fb.corrections 裡（來自工作的修正單），不重複。
+    同一筆確認或標錯已經在 fb 裡（依抽題的 question_id 與 answer_id）就不重複加。feedback_id 依內容重算。"""
+    items = labels_feedback_items(job_labels(job_dir), fb.corrections)
+    have = {(c.sampling or {}).get("answer_id") for c in fb.confirmations} | {(i.sampling or {}).get("answer_id") for i in fb.issues}
+    for c in items["confirmations"]:
+        if c["sampling"].get("answer_id") not in have:
+            fb.confirmations.append(Confirmation(**c))
+    for i in items["issues"]:
+        if i["sampling"].get("answer_id") not in have:
+            fb.issues.append(FlaggedIssue(**i))
+    ids = {c.id for c in fb.corrections}
+    for c in items["corrections"]:
+        if c.id not in ids:
+            fb.corrections.append(c)
+            fb.snapshots[c.id] = items["snapshots"][c.id]
+    fb.feedback_id = ""
+    fb.feedback_id = _digest({k: v for k, v in fb.to_dict().items() if k != "exported_with"})
+    return fb
+
+
+def build_weighted_calibration(items: Iterable[tuple[float, bool, float]], params: dict | None = None, scope: str = "all") -> CalibrationTable:
+    """加權版的 build_calibration：items 是（系統信心值、是否正確、權重）。權重是抽到機率的倒數（1 ÷ 傾向分數）：
+    各箱的平均信心值與可靠度用加權平均，ECE 與 PAV 也用權重；「夠不夠」的門檻（總數、每箱、對錯各幾筆）看實際筆數（不看權重）。
+    輸出格式與 build_calibration 相同。"""
+    p = _p(params)
+    data = [(float(c), bool(ok), float(w)) for c, ok, w in items if c is not None and w is not None and float(w) > 0]
+    nb = int(p["calib_bins"])
+    edges = np.linspace(0.0, 1.0, nb + 1)
+    bins, weights = [], []
+    for k in range(nb):
+        lo, hi = float(edges[k]), float(edges[k + 1])
+        sel = [(c, ok, w) for c, ok, w in data if (lo <= c < hi) or (k == nb - 1 and c == 1.0)]
+        wsum = sum(w for _, _, w in sel)
+        bins.append(CalibrationBin(lo, hi, len(sel), float(sum(c * w for c, _, w in sel) / wsum) if sel else None,
+                                   float(sum(ok * w for _, ok, w in sel) / wsum) if sel else None))
+        weights.append(wsum)
+    n = len(data)
+    valid = [(b, w) for b, w in zip(bins, weights) if b.n >= p["calib_min_per_bin"]]
+    if n < p["calib_min_total"]:
+        return CalibrationTable(bins, n, False, f"樣本不足：只有 {n} 筆，至少需要 {p['calib_min_total']} 筆才建校準表。", None, scope=scope)
+    if len(valid) < p["calib_min_bins"]:
+        return CalibrationTable(bins, n, False, f"有效分箱不足：只有 {len(valid)} 箱達到每箱 {p['calib_min_per_bin']} 筆（信心值太集中）。", None, scope=scope)
+    n_ok = sum(1 for _, ok, _ in data if ok)
+    if min(n_ok, n - n_ok) < p["calib_min_each"]:
+        which = "沒被修正（看過、確認是對的）" if n_ok < n - n_ok else "被修正（改掉或標錯）"
+        return CalibrationTable(bins, n, False, f"選擇偏差：{n} 筆裡「{which}」的只有 {min(n_ok, n - n_ok)} 筆，兩種各至少需要 {p['calib_min_each']} 筆。", None, scope=scope)
+    total_w = sum(weights)
+    ece = sum(w * abs(b.mean_confidence - b.accuracy) for b, w in zip(bins, weights) if b.n) / total_w
+    ys = _pav([b.accuracy for b, _ in valid], [w for _, w in valid])
+    return CalibrationTable(bins, n, True, "", float(ece), [b.mean_confidence for b, _ in valid], [float(y) for y in ys], scope)
+
+
+def _label_rows(annotations: list[dict[str, Any]], stage: Optional[int], field_name: Optional[str]) -> list[dict[str, Any]]:
+    return [r for r in annotations if r.get("system_confidence") is not None and not r.get("system_was_user") and (stage is None or r["stage"] == stage)
+            and (field_name is None or r["field"] == field_name)]
+
+
+def calibration_from_labels(annotations: list[dict[str, Any]], stage: Optional[int] = None, field_name: Optional[str] = None,
+                            params: dict | None = None, mode: str = "stratified") -> CalibrationTable:
+    """用快速檢查的抽題資訊建校準表（見開頭「五」）。
+      mode = "stratified"：只用「分層隨機抽到的」題目（sampling.method = stratified），每筆的權重是 1 ÷ 抽到的機率
+        （inclusion_probability）。這些題目在每個信心區間裡是隨機抽的，可靠度不會因為「專挑最沒把握的」而偏低。
+      mode = "all"：全部的標註資料、不加權（與 calibration_from_annotations 相同）。
+    輸出格式與 calibration_from_annotations 相同（scope 後面加 :stratified）。"""
+    rows = _label_rows(annotations, stage, field_name)
+    scope = f"{stage if stage is not None else '*'}:{field_name or '*'}"
+    if mode == "all":
+        return build_calibration([(r["system_confidence"], not r["corrected"]) for r in rows], params, scope)
+    if mode != "stratified":
+        raise ValueError(f"不認得的 mode：{mode}（可用 stratified、all）")
+    items = []
+    for r in rows:
+        s = r.get("sampling") or {}
+        if s.get("method") != "stratified":
+            continue
+        pi = s.get("inclusion_probability")
+        w = 1.0 / float(pi) if isinstance(pi, (int, float)) and 0 < float(pi) <= 1 else 1.0
+        items.append((r["system_confidence"], not r["corrected"], w))
+    return build_weighted_calibration(items, params, scope + ":stratified")
+
+
+def labeling_summary(annotations: list[dict[str, Any]], stage: Optional[int] = None, field_name: Optional[str] = None,
+                     params: dict | None = None) -> dict[str, Any]:
+    """快速檢查的資料夠不夠校準、各種抽題方式各幾筆：
+    {"rows", "right", "wrong", "by_method": {stratified: n, uncertain: n, other: n}, "stratified_weight_sum",
+     "more_total"（還差幾筆才到 calib_min_total）, "more_right", "more_wrong"（對、錯各還差幾筆）}。"""
+    p = _p(params)
+    rows = _label_rows(annotations, stage, field_name)
+    right = sum(1 for r in rows if not r["corrected"])
+    by: dict[str, int] = {}
+    wsum = 0.0
+    for r in rows:
+        m = (r.get("sampling") or {}).get("method") or "other"
+        by[m] = by.get(m, 0) + 1
+        if m == "stratified":
+            pi = (r.get("sampling") or {}).get("inclusion_probability")
+            wsum += 1.0 / float(pi) if isinstance(pi, (int, float)) and 0 < float(pi) <= 1 else 1.0
+    return {"rows": len(rows), "right": right, "wrong": len(rows) - right, "by_method": by, "stratified_weight_sum": round(wsum, 3),
+            "more_total": max(0, int(p["calib_min_total"]) - len(rows)), "more_right": max(0, int(p["calib_min_each"]) - right),
+            "more_wrong": max(0, int(p["calib_min_each"]) - (len(rows) - right))}

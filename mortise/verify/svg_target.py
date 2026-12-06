@@ -316,6 +316,24 @@ def render(resvg_py, svg_text: str, width_px: int, book: FontBook, background: O
     return im.convert("RGB") if background is not None else im.convert("RGBA")
 
 
+def _fit_height(im: Image.Image, h: int) -> Image.Image:
+    """resvg 照 SVG 的寬、高屬性（寫到 0.01 pt）算出影像高度，和「頁高換成像素」可能差 1 像素（可編輯 PDF 用 pdfium 畫，沒有這個差）。
+    差 1 像素時，逐行比對把工作影像縮放到渲染結果的大小，整頁的垂直比例就多縮了 1/1448，頁面大小不同就多一個與內容無關的差異
+    （實測：A4 照片 SVG 頁寬 1.18 倍時畫成 1447 列、其他倍數 1448 列）。補齊後各倍數的影像大小一致；
+    但這一例的分數差（0.57 與 0.72）主要來自淺色細字的墨跡量剛好在逐行比對的門檻兩邊（verify/lines.py 找得到、找不到是一刀切），補齊後仍在。
+    內容的比例由寬度決定、從左上角開始畫，所以只在下緣補上（重複最後一列）或裁掉這 1、2 列；差更多就不動。"""
+    d = h - im.height
+    if d == 0 or abs(d) > 2:
+        return im
+    if d < 0:
+        return im.crop((0, 0, im.width, h))
+    import numpy as np
+
+    arr = np.asarray(im)
+    pad = ((0, d), (0, 0)) + ((0, 0),) * (arr.ndim - 2)
+    return Image.fromarray(np.pad(arr, pad, mode="edge"), im.mode)
+
+
 def transparent_share(rgba: Image.Image) -> float:
     """頁面上透明（alpha 低於 250）的像素比例。SVG 沒有「紙張」：不畫底色的地方是透明的，
     在深色模式的看圖軟體或預覽裡會變成黑底、深色的字看不見。"""
@@ -604,7 +622,9 @@ def verify(output: OutputFile, specs: list[PageSpec], elements: list[ElementList
                 text, did = render_copy(root, book, others, bool(p["svg_emulate_bold"]), float(lp.get("faux_bold_stroke_ratio", 0.03)))
                 adjustments.update(did)
                 # 不鋪底色畫一次：透明的地方在深色模式的看圖軟體裡會變成黑底。比對時鋪白底（一般看圖軟體的樣子）
-                rgba = render(resvg_py, text, max(1, round(page.width_pt * verify_dpi(p["render_dpi"], page, spec, cfg) / 72.0)), book, background=None)
+                dpi_v = verify_dpi(p["render_dpi"], page, spec, cfg)
+                rgba = _fit_height(render(resvg_py, text, max(1, round(page.width_pt * dpi_v / 72.0)), book, background=None),
+                                   max(1, round(page.height_pt * dpi_v / 72.0)))
                 image = _on(rgba, (255, 255, 255))
                 clear = transparent_share(rgba)
                 renders.append((image, page.width_pt, page.height_pt))

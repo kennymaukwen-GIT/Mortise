@@ -143,6 +143,12 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
         doc_fonts["_page_px_w"] = spec.working_image_size[0]
         doc_fonts["_page_paper"] = spec.enhanced
         doc_fonts["_page_pt_w"] = spec.page_width_pt.value
+        # 工作影像在「原本的像素密度」下是幾 pt 寬（⑦的 s7_verify.natural_dpi：PDF 畫的是 150 dpi、影像檔當 96 dpi）：
+        # 頁面大小與它不同時，量不到的預設值（例如表格框線粗細）照比例縮放
+        from .s7_verify import natural_dpi  # 延後匯入：s7_verify 匯入的模組比較多
+
+        nat = natural_dpi(spec, cfg)
+        doc_fonts["_page_ref_pt_w"] = float(spec.working_image_size[0]) * 72.0 / nat if nat else spec.page_width_pt.value
         # ---------- s5.page_size ----------
         w = spec.page_width_pt.value
         h = w * spec.aspect_ratio
@@ -603,7 +609,12 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
     tol = 0.004
     seg = region.segments if region else []
     color = (region.line_color if region and region.line_color else None) or Color(r=0, g=0, b=0)
-    width_pt = (region.line_width * w) if region and region.line_width else 0.5
+    # 量不到框線粗細時用 0.5 pt，但這是「工作影像原本的像素密度下」的 0.5 pt（見 run 的 _page_ref_pt_w）：照片的頁面設大設小，
+    # 框線要跟著字一起縮放；固定 0.5 pt 時頁面設大框線就相對變細，換回同一個比例後，輸出的樣子只因頁面大小就不同
+    # （實測：A4 照片 SVG 頁寬 1 倍與 1.18 倍，換成同樣像素後表格區域差 1510 個像素；改成跟著縮放後差 46 個像素）。
+    # 原生 PDF 與 96 dpi 截圖在原本的大小下仍是 0.5 pt。
+    ref_w = float((doc_fonts or {}).get("_page_ref_pt_w", 0.0) or 0.0)
+    width_pt = (region.line_width * w) if region and region.line_width else (0.5 * w / ref_w if ref_w > 0 else 0.5)
     # 量測產線：整張表的字級、字型、粗細一起定案（表頭一組、內文一組）。
     # 同一張表的格子幾乎都用同一套字；只在單一段落裡投票，一格一格會各自量出不同的字級與字型（實測：翻拍課表第一欄的格子量出 11、13、15 pt 與五種字型）
     by_group: dict[bool, list[TextLine]] = {}
@@ -787,6 +798,15 @@ def _line_widths(sp: StyledParagraph, p_lines: list[TextLine], joiners: list[str
     return out
 
 
+def _snap_down(v: float, c: dict) -> float:
+    """儲存格縮小後的字級：往下吸附到半點格點（吸附後一樣放得進去），但最多只縮字級的 size_snap_max_rel（同 _snap_size）；
+    超過就保留到 0.01 pt。以前最多縮一成：格點是固定的 pt，同一張照片頁面設大設小，被多縮掉的比例就不同
+    （實測：A4 照片的表格字在原尺寸縮成 10.5 pt，頁寬 1.18 倍時是 12.5 pt，換回原尺寸是 10.59 pt，差 0.9%）。"""
+    step = float(c["size_snap_step_pt"])
+    snapped = int(v / step) * step
+    return float(snapped) if v - snapped <= float(c.get("size_snap_max_rel", 0.1)) * v else round(v, 2)
+
+
 def _fit_cell_paragraph(sp: StyledParagraph, p_lines: list[TextLine], joiners: list[str], inner_w: float, w: float, c: dict) -> StyledParagraph:
     """量測產線的儲存格段落：照原圖斷行的每一行，用成品字型排出來不能比原圖那一行寬（容許 table_fit_width_tol 與 table_fit_slack_em），
     也不能超出格子的可用寬度；太寬就把整段的字級等比縮小（不放大）。
@@ -822,9 +842,7 @@ def _fit_cell_paragraph(sp: StyledParagraph, p_lines: list[TextLine], joiners: l
     step = f"{NAME}.table_fit@{VERSION}"
     runs = []
     for rn in sp.runs:
-        v = rn.size_pt.value * factor
-        snapped = int(v / c["size_snap_step_pt"]) * c["size_snap_step_pt"]  # 往下吸附，吸附後一樣放得進去
-        v = snapped if snapped >= 0.9 * v else round(v, 2)
+        v = _snap_down(rn.size_pt.value * factor, c)
         size = measured(float(v), min(rn.size_pt.confidence, 0.6), Provenance.MEASURED, step, error=round(rn.size_pt.value - v, 3))
         runs.append(rn.model_copy(update={"size_pt": size}))
     return sp.model_copy(update={"runs": runs})
@@ -860,9 +878,7 @@ def _fit_cell_height(sps: list[StyledParagraph], par_src: list, inner_h: float, 
     for k in flex:
         runs = []
         for rn in out[k].runs:
-            v = rn.size_pt.value * factor
-            snapped = int(v / c["size_snap_step_pt"]) * c["size_snap_step_pt"]
-            v = snapped if snapped >= 0.9 * v else round(v, 2)
+            v = _snap_down(rn.size_pt.value * factor, c)
             runs.append(rn.model_copy(update={"size_pt": measured(float(v), min(rn.size_pt.confidence, 0.6), Provenance.MEASURED, step, error=round(rn.size_pt.value - v, 3))}))
         out[k] = out[k].model_copy(update={"runs": runs})
     return out

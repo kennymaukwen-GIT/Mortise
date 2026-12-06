@@ -35,6 +35,9 @@
       只收「使用者同意用於改善辨識」的工作；回饋包裡沒有勾選同意的、或同意狀態不明的（自己做的回饋包），
       要加 --include-unconsented 才收（確定是你自己的資料時）。
       回饋包是不受信任的檔案：job_id、修正單 id 在 feedback.read_bundle 已檢查（只准英數、減號、底線），寫檔前也確認路徑在輸出目錄裡。
+  (c) 快速檢查答「對」的行（source = "user_confirmation"，2026-12 追加）：使用者確認「系統讀對了」的③文字行也是正樣本，
+      標籤是系統讀到的字。來源與同意規則和 (b) 相同（回饋裡的 confirmations；單一工作目錄時讀 labels/labels.json）。
+      工作目錄裡那一行現在的字和確認時不一樣就不收（記進 skipped）。答「錯」但沒打字的題目不會變成樣本（不知道正確的字）。
 
 二、輸出（--out 目錄）
   images/<來源>/<編號>.png                  裁好的行影像
@@ -314,7 +317,7 @@ def _apply_h(m: np.ndarray, pts: np.ndarray) -> np.ndarray:
 class Item:
     image: str  # 相對於輸出目錄的路徑
     label: str
-    source: str  # self_supervised、user_correction
+    source: str  # self_supervised、user_correction、user_confirmation（快速檢查答「對」的行）
     origin: dict[str, Any]
     consented: Optional[bool]
     license: str
@@ -414,6 +417,7 @@ class _FeedbackJob:
     sample_path: Optional[Path] = None
     filename: str = ""
     snapshots: dict[str, dict] = field(default_factory=dict)  # 修正單 id → 系統當時的值（有記下的話）
+    confirmations: list[Any] = field(default_factory=list)  # （2026-12 追加）使用者確認「讀對了」的③文字行（Confirmation），見 (c)
 
 
 def _is_line_id(eid: Optional[str]) -> bool:
@@ -433,6 +437,17 @@ def _text_corrections(corrections: Iterable[Any]) -> list[Any]:
         key = (c.page_index or 0, c.element_id)
         picked.pop(key, None)
         picked[key] = c  # 後面的覆蓋前面的（使用者最後一次改的才是答案）
+    return list(picked.values())
+
+
+def _text_confirmations(confirmations: Iterable[Any]) -> list[Any]:
+    """（2026-12 追加）使用者確認「這一行讀對了」的③文字行（快速檢查的「對」）：target_stage 3、field text、
+    element_id 是文字行、有系統當時的字。同一行確認了好幾次只留一筆。"""
+    picked: dict[tuple, Any] = {}
+    for c in confirmations:
+        if c.target_stage != 3 or c.field != "text" or not _is_line_id(c.element_id) or not isinstance(c.system_value, str) or not c.system_value.strip():
+            continue
+        picked[(c.page_index or 0, c.element_id)] = c
     return list(picked.values())
 
 
@@ -520,7 +535,8 @@ def _collect_feedback(sources: list[Path], jobs_root: Optional[Path], tmp: Path)
                 skipped.append({"source": src.name, "reason": f"讀不出回饋包：{e}"})
                 continue
             cors = _text_corrections(b.feedback.corrections)
-            if not cors:
+            confs = _text_confirmations(b.feedback.confirmations)
+            if not cors and not confs:
                 continue
             jid = b.feedback.job.get("job_id")  # read_bundle 已檢查過（不合格的已丟掉）
             sp = None
@@ -529,16 +545,21 @@ def _collect_feedback(sources: list[Path], jobs_root: Optional[Path], tmp: Path)
                 sp.parent.mkdir(parents=True, exist_ok=True)
                 sp.write_bytes(b.sample_bytes)
             jobs.append(_FeedbackJob(src.name, jid, cors, b.feedback.job.get("consented") if b.feedback.job else None, job_dir_for(jid), sp,
-                                     b.sample_name, b.feedback.snapshots))
+                                     b.sample_name, b.feedback.snapshots, confs))
         elif (src / "job.json").exists():  # 單一工作目錄
+            from .feedback import Confirmation, job_labels, labels_feedback_items
+
             state = json.loads((src / "job.json").read_text(encoding="utf-8"))
-            cors = _text_corrections(Correction.model_validate(c) for c in state.get("corrections", []))
-            if cors:
+            all_cors = [Correction.model_validate(c) for c in state.get("corrections", [])]
+            cors = _text_corrections(all_cors)
+            # 快速檢查的「對」（工作目錄 labels/labels.json）也是正樣本
+            confs = _text_confirmations(Confirmation(**c) for c in labels_feedback_items(job_labels(src), all_cors)["confirmations"])
+            if cors or confs:
                 from .feedback import correction_snapshots
 
                 jid = src.name if safe_job_id(src.name) else None
                 jobs.append(_FeedbackJob(src.name, jid, cors, bool(state.get("allow_training", False)), src, None, state.get("filename", ""),
-                                         correction_snapshots(src / "feedback")))
+                                         correction_snapshots(src / "feedback"), confs))
         elif src.is_dir() and any(s.feedback_path for s in discover(src)):  # 樣本目錄（回饋資料庫的 samples/：自動收的都是同意過的）
             from .feedback import load_feedback
 
@@ -547,21 +568,23 @@ def _collect_feedback(sources: list[Path], jobs_root: Optional[Path], tmp: Path)
                     continue
                 fb = load_feedback(s.feedback_path, s.key)
                 cors = _text_corrections(fb.corrections)
-                if cors:
+                confs = _text_confirmations(fb.confirmations)
+                if cors or confs:
                     jid = fb.job.get("job_id") or job_id_of(s.key)
                     # 回饋資料庫自動收的（檔名是 <工作編號>__<原檔名>）一定經過同意；其他的看回饋裡記的，沒記就是不明
                     consented = fb.job.get("consented", True if job_id_of(s.key) else None)
-                    jobs.append(_FeedbackJob(s.key, jid, cors, consented, job_dir_for(jid), s.path, s.path.name.split("__", 1)[-1], fb.snapshots))
+                    jobs.append(_FeedbackJob(s.key, jid, cors, consented, job_dir_for(jid), s.path, s.path.name.split("__", 1)[-1], fb.snapshots, confs))
         elif src.is_dir():  # 回饋庫（FeedbackStore 的根目錄）：只有回饋，工作影像到 jobs_root 找
             store = FeedbackStore(src)
             for key in store.samples():
                 for fb in store.get(key):
                     cors = _text_corrections(fb.corrections)
-                    if not cors:
+                    confs = _text_confirmations(fb.confirmations)
+                    if not cors and not confs:
                         continue
                     jid = fb.job.get("job_id") or job_id_of(key)
                     jobs.append(_FeedbackJob(key, jid, cors, fb.job.get("consented", True if job_id_of(key) else None), job_dir_for(jid), None,
-                                             Path(key).name.split("__", 1)[-1], fb.snapshots))
+                                             Path(key).name.split("__", 1)[-1], fb.snapshots, confs))
         else:
             skipped.append({"source": str(src), "reason": "不是回饋庫、樣本目錄、回饋包或工作目錄"})
     return jobs, skipped
@@ -701,10 +724,68 @@ def from_feedback(sources: list[Path], out_dir: Path, jobs_root: Optional[Path],
                         _save_feedback_item(items, folder, self_name, crop, label, line, c, fj, page, how, snap, seg_sys if suffix else None,
                                             bool(seg_changed) if suffix else bool(changed))
                 seen.add(key)
+            _confirmation_items(items, out_dir, fj, run, how, seen, skipped, p, engine_for_split, job_tag)
             say(f"{fj.label}：{sum(1 for it in items if it.origin.get('from') == fj.label)} 行（{how}）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return items, skipped
+
+
+def _confirmation_items(items: list, out_dir: Path, fj: Any, run: Any, how: str, seen: set, skipped: list, p: dict,
+                        verify: Callable[[np.ndarray], str], job_tag: str) -> None:
+    """(c) 快速檢查答「對」的③文字行 → 正樣本（source = "user_confirmation"），標籤是系統讀到、使用者確認過的字。
+    工作目錄裡那一行現在的字和確認時不一樣（之後被改過、或引擎版本不同）就不收，記下原因。"""
+    from .feedback import inside, safe_id
+
+    folder = out_dir / "images" / "user_confirmation"
+    for c in getattr(fj, "confirmations", []) or []:
+        page = c.page_index or 0
+        key = (str(fj.job_id or fj.label), "ok:" + str(c.element_id))
+        if key in seen:
+            continue
+        if page >= len(run.specs):
+            skipped.append({"source": fj.label, "reason": f"第 {page + 1} 頁不存在", "confirmation": c.element_id})
+            continue
+        line = next((t for t in run.elements[page].texts if t.id == c.element_id), None)
+        if line is None:
+            skipped.append({"source": fj.label, "reason": f"找不到確認過的那一行（{how}；引擎版本不同時編號會變）", "confirmation": c.element_id})
+            continue
+        label = clean_label(str(c.system_value))
+        if clean_label(line.text) != label:
+            skipped.append({"source": fj.label, "reason": "那一行現在的字和確認時不一樣（之後被改過），不收", "confirmation": c.element_id})
+            continue
+        if not label:
+            continue
+        spec = run.specs[page]
+        img = np.asarray(Image.open(run.store.blob_path(spec.working_image)).convert("RGB"))
+        W = float(spec.working_image_size[0])
+        pieces: list[tuple[np.ndarray, str, str]] = []
+        if len(label) > int(p["max_label_chars"]):
+            segs, why_split = split_long_line(line, label, W, img, p, verify=verify)
+            pieces = [(crop, sub, f".s{k + 1}") for k, (crop, sub, _sys) in enumerate(segs)]
+            if not segs or why_split:
+                skipped.append({"source": fj.label, "reason": f"確認的行有 {len(label)} 個字，切段時有幾段沒收：{why_split}", "confirmation": c.element_id})
+        else:
+            quad = np.array([[pt.x * W, pt.y * W] for pt in line.quad.points], np.float64)
+            crop = crop_quad(img, quad, p["pad_v"], p["pad_h"])
+            if crop is not None:
+                pieces.append((crop, label, ""))
+        eid = c.element_id if safe_id(c.element_id) else "l-" + hashlib.sha256(str(c.element_id).encode("utf-8")).hexdigest()[:10]
+        for crop, sub, suffix in pieces:
+            folder.mkdir(parents=True, exist_ok=True)
+            name = f"{job_tag}.ok.{eid}{suffix}.png"
+            Image.fromarray(crop).save(inside(folder, folder / name))
+            origin = {"job_id": fj.job_id, "from": fj.label, "file": fj.filename, "page": page + 1, "element_id": line.id,
+                      "confirmed": True, "system_text": line.text, "system_confidence": c.system_confidence, "image_from": how}
+            if suffix:
+                origin["segment_of_long_line"] = True
+            if isinstance(c.sampling, dict) and c.sampling.get("question_id"):
+                origin["question_id"] = c.sampling.get("question_id")
+            items.append(Item(f"images/user_confirmation/{name}", sub, "user_confirmation", origin,
+                              fj.consented if fj.consented is not None else None,
+                              {True: FEEDBACK_LICENSE, False: FEEDBACK_LICENSE_UNCONSENTED}.get(fj.consented, FEEDBACK_LICENSE_UNKNOWN),
+                              f"job|{fj.job_id or fj.label}", size=(crop.shape[1], crop.shape[0])))
+        seen.add(key)
 
 
 def _save_feedback_item(items: list, folder: Path, base: str, crop: np.ndarray, label: str, line: Any, c: Any, fj: Any, page: int, how: str,

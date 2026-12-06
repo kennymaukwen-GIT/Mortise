@@ -6,12 +6,13 @@
   圖片 → 圖片；形狀 → 矩形、圓角矩形、橢圓、直線、自訂路徑
   表格 → 表格（合併儲存格、底色、框線、儲存格邊距）
   整頁底圖 → 最底層的圖片
-  會換行的靠左（或左右對齊）文字框 → 框寬不超過「下一個字會被拉上來」的寬度（見 _break_safe_box）
+  會換行的靠左（或左右對齊）文字框 → 每一段的可用寬度不超過「下一個字會被拉上來」的寬度（段落右邊界，見 _break_safe_box）
 """
 
 from __future__ import annotations
 
 import io
+from typing import Optional
 
 from lxml import etree
 from pptx import Presentation
@@ -45,8 +46,8 @@ def _set_fonts(run, family: str) -> None:
         rpr.append(ch)
 
 
-def _fill_paragraphs(tf, paragraphs, element_id: str, degradations: list[Degradation], fonts: set[str]) -> None:
-    """把成品段落寫進一個文字框（文字方塊或表格儲存格共用）。"""
+def _fill_paragraphs(tf, paragraphs, element_id: str, degradations: list[Degradation], fonts: set[str], right: Optional[dict] = None) -> None:
+    """把成品段落寫進一個文字框（文字方塊或表格儲存格共用）。right：段落編號 → 右邊界（pt；見 _break_safe_box）。"""
     tb_id = element_id
     for i, sp in enumerate(paragraphs):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
@@ -58,6 +59,10 @@ def _fill_paragraphs(tf, paragraphs, element_id: str, degradations: list[Degrada
         p.space_after = Pt(sp.space_after_pt)
         if sp.first_line_indent_pt:
             p._p.get_or_add_pPr().set("indent", str(pt_to_emu(sp.first_line_indent_pt)))
+        if right and any(right.get(x.id, 0.0) > 0.0 for x in paragraphs):
+            # 同一個框裡有一段設了右邊界，其他段也明寫 0：LibreOffice 匯入時沒寫的段落會沿用前一段的右邊界
+            # （實測：只給第一段 1.46 pt，第二段也被縮窄，「一」被擠到下一行）
+            p._p.get_or_add_pPr().set("marR", str(pt_to_emu(max(0.0, right.get(sp.id, 0.0)))))
         for sr in sp.runs:
             r = p.add_run()
             r.text = sr.text
@@ -100,7 +105,7 @@ def _drop_style(shape) -> None:
         el.remove(style)
 
 
-def _add_text_box(slide, tb: StyledTextBox, degradations: list[Degradation], fonts: set[str]) -> None:
+def _add_text_box(slide, tb: StyledTextBox, degradations: list[Degradation], fonts: set[str], right: Optional[dict] = None) -> None:
     b = tb.box
     shape = slide.shapes.add_textbox(Emu(pt_to_emu(b.x)), Emu(pt_to_emu(b.y)), Emu(pt_to_emu(b.w)), Emu(pt_to_emu(b.h)))
     shape.name = tb.id
@@ -111,10 +116,11 @@ def _add_text_box(slide, tb: StyledTextBox, degradations: list[Degradation], fon
     tf.auto_size = MSO_AUTO_SIZE.NONE  # 不讓目標軟體自動縮放文字
     tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
     tf.vertical_anchor = MSO_ANCHOR.TOP
-    _fill_paragraphs(tf, tb.paragraphs, tb.id, degradations, fonts)
+    _fill_paragraphs(tf, tb.paragraphs, tb.id, degradations, fonts, right)
 
 
-def _add_page(prs, page: StyledPage, store: Store, degradations: list[Degradation], fonts: set[str], skip: frozenset = frozenset(), layout=None) -> None:
+def _add_page(prs, page: StyledPage, store: Store, degradations: list[Degradation], fonts: set[str], skip: frozenset = frozenset(), layout=None,
+              right: Optional[dict] = None) -> None:
     slide = prs.slides.add_slide(layout if layout is not None else prs.slide_layouts[6])  # 空白版面
     if page.background_color is not None:
         fill = slide.background.fill
@@ -129,10 +135,11 @@ def _add_page(prs, page: StyledPage, store: Store, degradations: list[Degradatio
             pic = slide.shapes.add_picture(str(store.blob_path(page.background_image)), 0, 0, prs.slide_width, prs.slide_height)
             pic.name = name
         degradations.append(Degradation(element_id=name, concept="尚未轉成可編輯物件的內容", action="保留在整頁底圖中", lossy=False))
-    _add_elements(slide, page, store, degradations, fonts, skip)
+    _add_elements(slide, page, store, degradations, fonts, skip, right)
 
 
-def _add_elements(slide, page: StyledPage, store: Store, degradations: list[Degradation], fonts: set[str], skip: frozenset = frozenset()) -> None:
+def _add_elements(slide, page: StyledPage, store: Store, degradations: list[Degradation], fonts: set[str], skip: frozenset = frozenset(),
+                  right: Optional[dict] = None) -> None:
     items = [(t.z, "text", t) for t in page.text_boxes] + [(i.z, "image", i) for i in page.images] + [(s.z, "shape", s) for s in page.shapes] + [(t.z, "table", t) for t in page.tables]
     for _, kind, item in sorted(items, key=lambda x: x[0]):
         if item.id in skip:
@@ -140,7 +147,7 @@ def _add_elements(slide, page: StyledPage, store: Store, degradations: list[Degr
         b = item.box
         x, y, w, h = (Emu(pt_to_emu(v)) for v in (b.x, b.y, b.w, b.h))
         if kind == "text":
-            _add_text_box(slide, item, degradations, fonts)
+            _add_text_box(slide, item, degradations, fonts, right)
         elif kind == "image":
             pic = slide.shapes.add_picture(str(store.blob_path(item.image)), x, y, w, h)
             pic.name = item.id
@@ -334,15 +341,19 @@ def _build_master(prs, doc: StyledDoc, store: Store, degradations: list[Degradat
 _PULL_MARGIN = 0.0025  # 縮窄時離「下一個字被拉上來」的寬度留這個比例（400 pt 寬的框約 1 pt；同 s5 的 _BREAK_MARGIN）
 
 
-def _break_safe_box(tb: StyledTextBox, slack: float, degradations: list[Degradation]) -> StyledTextBox:
-    """會換行的靠左（或左右對齊）文字框：框寬碰到「下一個字會被拉上來」的寬度時，縮到它的下面一點。
+def _break_safe_box(tb: StyledTextBox, slack: float, degradations: list[Degradation], right: dict) -> StyledTextBox:
+    """會換行的靠左（或左右對齊）文字框：某一段的可用寬度碰到「下一個字會被拉上來」的寬度時，用段落右邊界（marR）
+    把那一段的可用寬度縮到它的下面一點。結果寫進 right（段落編號 → 右邊界 pt）；框本身不動。
 
     為什麼：⑤給會換行的框多留了固定的寬度（settings.box_width_slack_pt，1.5 pt），防止目標軟體的字略寬時提早折行；
     但下一個字只差一點點就放得進這一行時，多留的寬度反而讓目標軟體把它拉上來。1.5 pt 是絕對值，頁面設小時相對變大，
     同一張照片只改頁面大小，斷行就會變（合成資料實測：截圖⑤照原圖斷行加寬後，斷行不變的範圍只有 [414.46, 416.59) pt，
     加上餘裕的框 417.01 pt 會把「English」拉上一行）。
-    做法：在 PDF、SVG 斷行用的寬度（框寬扣掉多留的寬度）用成品字型排一次，得到斷行不變的範圍 [lo, hi)
-    （exporters/wrap_window.window）；框寬超過 hi ×（1 − _PULL_MARGIN）時改成這個寬度。
+    做法：每一段在 PDF、SVG 斷行用的寬度（框寬扣掉多留的寬度）用成品字型排一次，得到這一段斷行不變的範圍 [lo, hi)
+    （exporters/wrap_window.window）；框寬超過 hi ×（1 − _PULL_MARGIN）時，這一段的右邊界設成差額。
+    為什麼一段一段算、用右邊界而不是縮窄整個框：同一個框裡各段的範圍不同，取共同範圍時可能很窄
+    （截圖兩段內文，頁寬 0.85 倍時共同範圍只有 352.29～354.12 pt，縮到 353.23 pt 後 LibreOffice 把另一段的「一」擠到下一行）；
+    分開算時，不會被拉上來的那一段保留整個框寬，給較寬的字用。
     為什麼不像 Word 那樣放在範圍中間：LibreOffice 排 PowerPoint 時，中文與英數字之間會自動多空一點，字常比這裡量的寬
     （實測：投影片照片第一行在 409.98 pt 時「案」被擠下去，414.60 pt 時放得下）；所以只在真的會把下一個字拉上來時縮窄，
     而且只縮到剛好不會拉上來，其餘的寬度留給較寬的字。hi 跟著字級等比例，與頁面大小無關。
@@ -352,36 +363,35 @@ def _break_safe_box(tb: StyledTextBox, slack: float, degradations: list[Degradat
     if not tb.wrap or tb.box.rotation or not tb.paragraphs or any(sp.align not in (Align.LEFT, Align.JUSTIFY) for sp in tb.paragraphs):
         return tb
     ref = max(1.0, tb.box.w - slack) + EPS_PT
-    paras, lo0, size = [], 0.0, 0.0
     for sp in tb.paragraphs:
         if not sp.runs:
             continue
         starts = wrap_starts(sp.runs, ref, sp.first_line_indent_pt)
         longest = longest_line(sp.runs, starts, sp.first_line_indent_pt) if starts is not None else None
         if longest is None:
-            return tb
-        paras.append((sp.runs, sp.first_line_indent_pt, starts))
-        lo0, size = max(lo0, longest), max(size, max(float(r.size_pt.value) for r in sp.runs))
-    if not paras:
-        return tb
-    span = tb.box.w - lo0 + size
-    got = window(paras, span)
-    if got is None:
-        return tb
-    lo, hi = got
-    target = hi * (1.0 - _PULL_MARGIN)
-    if hi >= lo + span - 0.01 or tb.box.w <= target + 0.01 or target <= lo:
-        return tb
-    degradations.append(Degradation(element_id=tb.id, concept="框寬", lossy=False,
-                                    action=f"框寬 {tb.box.w:.2f} pt 會把下一個字拉上一行（斷行不變的框寬是 {lo:.2f}～{hi:.2f} pt）："
-                                           f"改成 {target:.2f} pt"))
-    return tb.model_copy(update={"box": tb.box.model_copy(update={"w": target})})
+            continue
+        span = tb.box.w - longest + max(float(r.size_pt.value) for r in sp.runs)
+        got = window([(sp.runs, sp.first_line_indent_pt, starts)], span)
+        if got is None:
+            continue
+        lo, hi = got
+        target = hi * (1.0 - _PULL_MARGIN)
+        if hi >= lo + span - 0.01 or tb.box.w <= target + 0.01 or target <= lo:
+            continue
+        right[sp.id] = tb.box.w - target
+        degradations.append(Degradation(element_id=tb.id, concept="框寬", lossy=False,
+                                        action=f"框寬 {tb.box.w:.2f} pt 會把下一個字拉上一行（這一段斷行不變的寬度是 {lo:.2f}～{hi:.2f} pt）："
+                                               f"這一段的可用寬度改成 {target:.2f} pt（右邊界 {tb.box.w - target:.2f} pt）"))
+    return tb
 
 
-def break_safe(doc: StyledDoc, slack: float, degradations: list[Degradation]) -> StyledDoc:
-    """各頁會換行的文字框套用 _break_safe_box。"""
-    pages = [p.model_copy(update={"text_boxes": [_break_safe_box(tb, slack, degradations) for tb in p.text_boxes]}) for p in doc.pages]
-    return doc.model_copy(update={"pages": pages})
+def break_safe(doc: StyledDoc, slack: float, degradations: list[Degradation]) -> dict[str, float]:
+    """各頁會換行的文字框套用 _break_safe_box。回傳 段落編號 → 右邊界（pt）。"""
+    right: dict[str, float] = {}
+    for p in doc.pages:
+        for tb in p.text_boxes:
+            _break_safe_box(tb, slack, degradations, right)
+    return right
 
 
 def apply_adjustments(doc: StyledDoc, adjust: dict[str, dict]) -> StyledDoc:
@@ -412,7 +422,7 @@ def apply_adjustments(doc: StyledDoc, adjust: dict[str, dict]) -> StyledDoc:
 def export(doc: StyledDoc, basename: str, cfg: Config, store: Store, adjust: dict | None = None) -> OutputFile:
     degradations: list[Degradation] = []
     slack = float(cfg.section("settings").get("box_width_slack_pt", 0.0)) if cfg is not None else 0.0  # ⑤給換行框多留的寬度
-    doc = break_safe(doc, slack, degradations)  # 先放到斷行安全的寬度，⑦的渲染修正（加寬、縮窄）再疊上去
+    right = break_safe(doc, slack, degradations)  # 各段斷行安全的右邊界；⑦的渲染修正（加寬、縮窄、平移）改的是框，右邊界照舊
     doc = apply_adjustments(doc, adjust or {})
     prs = Presentation()
     first = doc.pages[0]
@@ -424,7 +434,7 @@ def export(doc: StyledDoc, basename: str, cfg: Config, store: Store, adjust: dic
     for page in doc.pages:
         if abs(page.width_pt - first.width_pt) > 0.5 or abs(page.height_pt - first.height_pt) > 0.5:
             degradations.append(Degradation(element_id=f"page-{page.page_index + 1}", concept="各頁尺寸不同", action="簡報只能有一種頁面尺寸，以第 1 頁為準", lossy=True))
-        _add_page(prs, page, store, degradations, fonts, skip=skip, layout=layout)
+        _add_page(prs, page, store, degradations, fonts, skip=skip, layout=layout, right=right)
     buf = io.BytesIO()
     prs.save(buf)
     data = buf.getvalue()
