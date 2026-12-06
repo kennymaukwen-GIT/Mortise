@@ -70,6 +70,14 @@
   cursor: grab;
   transition: transform 180ms ease-out;
   box-shadow: 0 0 0 0 transparent;
+  /* 每一題是一張新的卡片（QuickLabel.tsx 用題目編號當 key）：在原地淡入，不從上一張飛走的地方滑回來（位置不動，馬上就能按、能滑） */
+  animation: ql-card-in 140ms ease-out;
+}
+@keyframes ql-card-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
 }
 .ql-card:active {
   cursor: grabbing;
@@ -375,6 +383,7 @@
 @media (prefers-reduced-motion: reduce) {
   .ql-card {
     transition: none !important;
+    animation: none !important;
   }
 }
 @media (forced-colors: active) {

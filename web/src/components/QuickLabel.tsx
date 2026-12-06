@@ -21,6 +21,8 @@ export interface LabelQuestion {
   field: "text" | "role";
   target_stage: number;
   box: number[];
+  /** 文字題：那一行本身的範圍（裁切圖上這個範圍以外已經由伺服器刷淡）。 */
+  focus?: number[] | null;
   system_value: string;
   confidence: number;
   reason: { code: "low_confidence" | "random_check"; rank?: number | null; of?: number; stratum?: string; confidence?: number };
@@ -39,7 +41,7 @@ export interface LabelSummary {
   applied: number;
   undoable: string | null;
   consented: boolean;
-  calibration: { rows: number; more_answers: number; more_stratified?: number };
+  calibration: { rows: number; more_answers: number; ready?: boolean };
 }
 
 interface QueueResponse {
@@ -462,6 +464,7 @@ export function QuickLabel({ jobId, limit = 20, onClose, onApply }: QuickLabelPr
     body = (
       <>
         <div
+          key={q.id /* 每一題一張新的卡片：在原地出現，不從上一張飛走的位置滑回來 */}
           ref={cardRef}
           className={"ql-card" + tone}
           style={{ ...cardStyle, ["--ql-hint" as string]: String(hint.progress) }}

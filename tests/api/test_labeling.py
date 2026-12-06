@@ -146,9 +146,12 @@ def test_select_mix_order_and_probability():
     assert len(rand) == 6 and len(unc) == 14
     assert sum(c.group == "text" for c, _ in rand) == 5 and sum(c.group == "role" for c, _ in rand) == 1
     assert sum(c.group == "role" for c, _ in unc) <= max(1, int(14 * 0.15))
-    # 最沒把握的：信心值由低到高；沒被挑到的文字題信心值都不比挑到的低（分層抽走的除外）
-    confs = [c.confidence for c, _ in unc]
-    assert confs == sorted(confs)
+    # 最沒把握的：文字題在前、角色題在後，各自信心值由低到高；沒被挑到的文字題信心值都不比挑到的低（分層抽走的除外）
+    groups = [c.group for c, _ in unc]
+    assert groups == sorted(groups, key=lambda g: g != "text") and groups[0] == "text"
+    for g in ("text", "role"):
+        confs = [c.confidence for c, _ in unc if c.group == g]
+        assert confs == sorted(confs)
     picked = {c.id for c, _ in picks}
     worst_text = max(c.confidence for c, _ in unc if c.group == "text")
     assert all(c.confidence >= worst_text for c in cands if c.group == "text" and c.id not in picked)
@@ -254,7 +257,7 @@ def test_labels_feedback_format_and_annotations(tmp_path):
 
 
 def test_calibration_from_labels_uses_only_stratified_with_weights():
-    """分層校準只用隨機抽到的題目、權重 1 ÷ 抽到的機率；mode="all" 與 calibration_from_annotations 相同。"""
+    """mode="stratified" 只用隨機抽到的題目；沒有層的資訊時權重退回 1 ÷ 出題當下的機率；mode="all" 就是不加權。"""
     from mortise.eval.feedback import calibration_from_annotations, calibration_from_labels, labeling_summary
 
     rows = []
@@ -265,21 +268,132 @@ def test_calibration_from_labels_uses_only_stratified_with_weights():
     # 0.3 那一箱：隨機抽的 3 對 3 錯（權重 1）
     for k in range(6):
         rows.append({"stage": 3, "field": "text", "system_confidence": 0.31, "corrected": k >= 3, "sampling": {"method": "stratified", "inclusion_probability": 1.0}})
-    # 最沒把握的（不能直接拿來算可靠度）：全部錯
+    # 最沒把握的：全部錯
     for k in range(20):
         rows.append({"stage": 3, "field": "text", "system_confidence": 0.33, "corrected": True, "sampling": {"method": "uncertain", "inclusion_probability": 1.0}})
     params = {"calib_min_total": 10, "calib_min_per_bin": 5, "calib_min_bins": 2, "calib_min_each": 3}
-    tab = calibration_from_labels(rows, 3, "text", params)
+    tab = calibration_from_labels(rows, 3, "text", params, mode="stratified")
     assert tab.sufficient and tab.n_total == 14 and tab.scope.endswith(":stratified")
     b9 = next(b for b in tab.bins if b.lo <= 0.92 < b.hi)
     b3 = next(b for b in tab.bins if b.lo <= 0.31 < b.hi)
     assert b9.accuracy == pytest.approx(12 / 14) and b3.accuracy == pytest.approx(0.5)
     allt = calibration_from_labels(rows, 3, "text", params, mode="all")
-    assert allt.to_dict() == calibration_from_annotations(rows, 3, "text", params).to_dict()
-    assert next(b for b in allt.bins if b.lo <= 0.31 < b.hi).accuracy < 0.5  # 混進最沒把握的：低信心那一箱看起來更差（偏差）
+    assert allt.to_dict() == calibration_from_annotations(rows, 3, "text", params, weighting="none").to_dict()
+    assert next(b for b in allt.bins if b.lo <= 0.31 < b.hi).accuracy < 0.5
+    with pytest.raises(ValueError):
+        calibration_from_labels(rows, 3, "text", params, mode="nope")
     s = labeling_summary(rows, 3, "text", {"calib_min_total": 50, "calib_min_each": 5})
     assert s["rows"] == 34 and s["by_method"] == {"stratified": 14, "uncertain": 20} and s["more_total"] == 16
     assert s["stratified_weight_sum"] == pytest.approx(6 * 2 + 2 + 6)
+
+
+def _row(sample: str, conf: float, method: str | None, stratum: str = "", size: int = 0, wrong: bool = False) -> dict:
+    r = {"sample": sample, "stage": 3, "field": "text", "system_confidence": conf, "corrected": wrong}
+    if method:
+        r["sampling"] = {"method": method, "stratum": stratum, "stratum_size": size, "inclusion_probability": 1.0 if method == "uncertain" else 0.1}
+    return r
+
+
+def test_design_weights_and_auto_weighting():
+    """每筆標註代表幾個元素（事後依實際答了幾題算）：
+    stratified：層的大小 ÷ 那一層分層抽到的題數；combined：「最沒把握的」問到的信心值以下每題代表自己，以上由分層抽到的代表剩下的。
+    calibration_from_annotations：資料帶抽題資訊時自動加權（scope 有 :weighted），沒有抽題資訊的舊資料和以前一樣。"""
+    from mortise.eval.feedback import build_calibration, calibration_from_annotations, calibration_from_labels, label_design_weights
+
+    lo, hi = "text:0.50-0.70", "text:0.85-0.95"
+    rows = [_row("j1", 0.52, "uncertain", lo, 10, True), _row("j1", 0.57, "uncertain", lo, 10, True), _row("j1", 0.60, "uncertain", lo, 10),  # 門檻 0.60
+            _row("j1", 0.55, "stratified", lo, 10), _row("j1", 0.65, "stratified", lo, 10),  # 一題在門檻以下、一題在以上
+            _row("j1", 0.90, "stratified", hi, 40), _row("j1", 0.93, "stratified", hi, 40, True),
+            _row("j2", 0.91, "stratified", hi, 8),  # 另一份工作：各算各的
+            _row("j1", 0.97, None, wrong=True)]  # 使用者自己動手改的（不是快速檢查）
+    assert label_design_weights(rows, "stratified") == [None, None, None, 5.0, 5.0, 20.0, 20.0, 8.0, None]
+    # combined：j1 的 0.50-0.70 那一層 10 題裡，門檻以下問過 4 題，剩下 6 題由門檻以上那 1 題分層題目代表
+    assert label_design_weights(rows, "combined") == [1.0, 1.0, 1.0, 1.0, 6.0, 20.0, 20.0, 8.0, 1.0]
+    with pytest.raises(ValueError):
+        label_design_weights(rows, "all")
+    params = {"calib_min_total": 5, "calib_min_per_bin": 2, "calib_min_bins": 2, "calib_min_each": 1}
+    auto = calibration_from_annotations(rows, 3, "text", params)
+    assert auto.scope == "3:text:weighted" and auto.n_total == len(rows)
+    assert auto.to_dict() == calibration_from_labels(rows, 3, "text", params).to_dict()
+    b9 = next(b for b in auto.bins if b.lo <= 0.93 < b.hi)  # 0.9 那一箱：對 20＋8、錯 20＋1 → 28/49
+    assert b9.n == 4 and b9.accuracy == pytest.approx(28 / 49)
+    plain = calibration_from_annotations(rows, 3, "text", params, weighting="none")
+    assert plain.scope == "3:text" and next(b for b in plain.bins if b.lo <= 0.93 < b.hi).accuracy == pytest.approx(2 / 4)
+    # 舊資料（沒有抽題資訊）：和以前完全一樣
+    old = [{k: v for k, v in r.items() if k != "sampling"} for r in rows]
+    assert calibration_from_annotations(old, 3, "text", params).to_dict() == build_calibration([(r["system_confidence"], not r["corrected"]) for r in old], params, "3:text").to_dict()
+
+
+def test_weighted_calibration_falls_back_to_equal_count_bins():
+    """信心值擠在 0.95 以上（文字辨識常見）：等寬的 10 箱只有一箱有資料，建不出表；加權校準改用等量分箱，建得出來。
+    信心值分散時照舊用等寬的 10 箱。一樣的值不會被拆到兩箱。"""
+    from mortise.eval.feedback import _equal_count_edges, build_calibration, build_weighted_calibration
+
+    rng = np.random.default_rng(3)
+    conf = np.concatenate([1 - 10 ** (-rng.uniform(1.3, 4.0, 54)), np.full(6, 1.0)])  # 0.95 到 1.0，其中 6 筆剛好是 1.0
+    ok = rng.random(60) < np.clip(0.2 + 0.2 * -np.log10(np.clip(1 - conf, 1e-4, 1)), 0, 1)  # 信心值越高越常對
+    items = [(float(c), bool(k), 1.0) for c, k in zip(conf, ok)]
+    plain = build_calibration([(c, k) for c, k, _ in items])
+    assert not plain.sufficient and "有效分箱不足" in plain.reason  # 舊的算法（等寬）：建不出來
+    tab = build_weighted_calibration(items, scope="3:text:weighted")
+    assert tab.sufficient and tab.scope == "3:text:weighted:quantile" and tab.n_total == 60
+    assert tab.bins[0].lo == 0.0 and tab.bins[-1].hi == 1.0 and all(a.hi == b.lo for a, b in zip(tab.bins, tab.bins[1:]))
+    assert sum(b.n for b in tab.bins) == 60 and 4 <= len(tab.bins) <= 6 and all(b.n >= 5 for b in tab.bins)
+    assert tab.knots_y == sorted(tab.knots_y) and tab.knots_x == sorted(tab.knots_x) and len(tab.knots_x) == len(tab.bins)
+    assert 0.0 <= tab.calibrate(0.999) <= 1.0 and tab.calibrate(0.96) <= tab.calibrate(0.9999)
+    assert tab.bins[-1].n >= 6  # 六筆 1.0 在同一箱
+    assert _equal_count_edges([0.5] * 10, 4) == [0.0, 1.0] and _equal_count_edges([0.2, 0.2, 0.2, 0.8, 0.8, 0.8], 2) == [0.0, 0.5, 1.0]
+    # 信心值分散：等寬的 10 箱（沒有 :quantile）
+    spread = [(float(c), bool(rng.random() < c), 1.0) for c in rng.uniform(0.05, 1.0, 200)]
+    t2 = build_weighted_calibration(spread, scope="x")
+    assert t2.sufficient and t2.scope == "x" and len(t2.bins) == 10
+
+
+def test_mixing_random_checks_fixes_calibration_bias():
+    """為什麼要混入分層隨機抽的題目（合成母體，真正的可靠度是信心值的三次方；每次 8 份工作各答 20 題，重複 12 次）：
+    只挑最沒把握的 → 高信心那一段沒有樣本，校準後的平均誤差比混入隨機題目的大得多；
+    加權後表上的 ECE 接近「所有行」真正的校準誤差，不加權的 ECE 高估（問過的題目裡低信心的佔太多）。"""
+    from mortise.api import labeling as L
+    from mortise.eval import feedback as F
+
+    rng = np.random.default_rng(20261206)
+    truth = lambda c: np.clip(np.asarray(c, dtype=float) ** 3, 0.02, 0.995)  # noqa: E731
+    err = {"mixed": [], "uncertain": []}
+    ece = {"plain": [], "weighted": [], "true": []}
+    for _ in range(12):
+        rows = {"mixed": [], "uncertain": []}
+        confs = []
+        for j in range(8):
+            conf = np.minimum(1.0, rng.beta(8, 1.1, 120))
+            low = rng.random(120) < 0.12
+            conf[low] = rng.uniform(0.2, 0.85, int(low.sum()))
+            ok = rng.random(120) < truth(conf)
+            confs.append(conf)
+            cands = []
+            for i in range(120):
+                eid = f"p001-t-{i:08x}"
+                cands.append(L.Cand(L.question_id("text", 0, eid, "text"), "text_line", "text", 0, eid, "text", 3, "x", float(conf[i]), (0, 0, 1, 0.1)))
+            seed = f"sim-{j}-{rng.integers(1 << 30)}"
+            for c in cands:
+                c.u = L._u01(seed, c.id)
+                c.stratum = L._stratum("text", c.confidence, L.DEFAULT_PARAMS["strata_cuts"])
+            right = {c.id: bool(ok[i]) for i, c in enumerate(cands)}
+            for name, share in (("mixed", L.DEFAULT_PARAMS["random_share"]), ("uncertain", 0.0)):
+                for c, s in L.select(cands, {"answers": []}, 20, dict(L.DEFAULT_PARAMS, random_share=share)):
+                    rows[name].append({"sample": f"j{j}", "stage": 3, "field": "text", "system_confidence": c.confidence, "corrected": not right[c.id], "sampling": s})
+        allc = np.concatenate(confs)
+        p = {"calib_min_total": 30}
+        for name in ("mixed", "uncertain"):
+            t = F.calibration_from_annotations(rows[name], 3, "text", p, weighting="none")
+            assert t.sufficient
+            err[name].append(float(np.mean(np.abs(np.interp(allc, t.knots_x, t.knots_y) - truth(allc)))))
+        ece["plain"].append(F.calibration_from_annotations(rows["mixed"], 3, "text", p, weighting="none").ece)
+        ece["weighted"].append(F.calibration_from_annotations(rows["mixed"], 3, "text", p).ece)
+        ece["true"].append(float(np.mean(np.abs(allc - truth(allc)))))
+    m = {k: float(np.mean(v)) for k, v in err.items()}
+    e = {k: float(np.mean(v)) for k, v in ece.items()}
+    assert m["mixed"] < 0.5 * m["uncertain"] and m["mixed"] < e["true"] < m["uncertain"]  # 混入隨機題目：校準有幫助；只挑最沒把握的：比不校準還差
+    assert abs(e["weighted"] - e["true"]) < 0.05 < e["plain"] - e["true"]  # 加權的 ECE 才是所有行的
 
 
 # ====================================================================== API（合成掃描工作）
@@ -316,6 +430,22 @@ def test_queue_questions_and_crops(client, scan):
     big = client.get(qs[0]["image"].split("&width=")[0] + "&width=4000")
     assert int(big.headers["X-Mortise-Crop"].split("x")[0]) <= 1600
     assert client.get(f"/api/jobs/{job_id}/pages/1/crop?box=0.5,0.5,0.2,0.9").status_code == 422
+    # 文字題：那一行以外的地方刷淡（看得出問的是哪一行）；行本身不變。角色題沒有 focus
+    tq = next(q for q in qs if q["field"] == "text")
+    assert "&focus=" in tq["image"] and len(tq["focus"]) == 4 and all(q["focus"] is None and "&focus=" not in q["image"] for q in qs if q["field"] == "role")
+    assert tq["box"][0] <= tq["focus"][0] < tq["focus"][2] <= tq["box"][2] and tq["box"][1] <= tq["focus"][1] < tq["focus"][3] <= tq["box"][3]
+    faded = client.get(tq["image"])
+    plain = client.get(re.sub(r"&focus=[^&]+", "", tq["image"]))
+    assert faded.status_code == plain.status_code == 200 and faded.headers["ETag"] != plain.headers["ETag"]
+    fa = np.asarray(Image.open(io.BytesIO(faded.content)).convert("L"), dtype=float)
+    pl = np.asarray(Image.open(io.BytesIO(plain.content)).convert("L"), dtype=float)
+    assert fa.shape == pl.shape
+    hh, ww = fa.shape
+    fy0, fy1 = ((tq["focus"][k] - tq["box"][1]) / (tq["box"][3] - tq["box"][1]) for k in (1, 3))
+    inside = slice(int(hh * (fy0 + 0.25 * (fy1 - fy0))), max(int(hh * (fy0 + 0.25 * (fy1 - fy0))) + 1, int(hh * (fy1 - 0.25 * (fy1 - fy0)))))
+    assert abs(fa[inside, ww // 3: 2 * ww // 3].mean() - pl[inside, ww // 3: 2 * ww // 3].mean()) < 6  # 行本身沒變
+    assert fa[:2].mean() > pl[:2].mean() + 0.3 * (255 - pl[:2].mean()) - 3  # 最上面兩列（行的外面）變淡了
+    assert client.get(tq["image"].split("&focus=")[0] + "&focus=1,2").status_code == 422
     assert client.get(f"/api/jobs/{job_id}/pages/9/crop?box=0,0,1,1").status_code == 409
 
 
@@ -505,16 +635,27 @@ def test_simulated_60_answers_calibrate_and_ocr_dataset(client, tmp_path):
     summ = labeling_summary(rows, 3, "text")
     n_strat = summ["by_method"].get("stratified", 0)
     assert n_strat >= 15 and summ["by_method"].get("uncertain", 0) >= 35
-    tab_all = calibration_from_annotations(rows, 3, "text")
-    tab_str = calibration_from_labels(rows, 3, "text")
-    assert tab_all.n_total == len(rows) and tab_str.n_total == n_strat  # 分層校準只用隨機抽的題目
+    tab_all = calibration_from_annotations(rows, 3, "text")  # calibrate 子指令用的：資料帶抽題資訊，自動加權
+    tab_str = calibration_from_labels(rows, 3, "text", mode="stratified")
+    # 合成掃描的信心值擠在 0.95 以上：等寬分箱不夠用時改用等量分箱（scope 多一段 :quantile），60 題就建得出表
+    assert tab_all.n_total == len(rows) and tab_all.scope.startswith("3:text:weighted") and tab_str.n_total == n_strat  # 分層校準只用隨機抽的題目
+    assert tab_all.sufficient and tab_all.ece is not None and tab_all.knots_y == sorted(tab_all.knots_y), tab_all.reason
     assert not tab_str.sufficient and "樣本不足" in tab_str.reason  # 60 題裡隨機抽的不到 50 筆：還不夠
-    # 寫成 JSONL → 讀回 → 一樣的校準表（calibrate 子指令讀的格式）
-    from mortise.eval.feedback import read_annotations
+    # 權重：這些答案一共代表的行數，大約就是這份工作可以出的文字題數（跳過的、抽不到的層沒有人代表，所以只會少不會多）
+    from mortise.api import labeling as L
+    from mortise.eval.feedback import label_design_weights, read_annotations
 
+    n_text = sum(c.group == "text" for c in L.candidates(_pipe(job_id), job_id))
+    w = label_design_weights(rows, "combined")
+    assert all(x is not None and x >= 1.0 for x in w)
+    assert max(w) > 1.0 or len(rows) == n_text  # 整份都問完了（這一頁只有六十幾行）：每筆只代表自己
+    assert 0.8 * n_text <= sum(w) <= n_text + 1e-6
+    # 寫成 JSONL → 讀回 → 一樣的校準表（calibrate 子指令讀的格式）
     path = tmp_path / "ann.jsonl"
     st.write_annotations(path)
-    assert calibration_from_labels(read_annotations(path), 3, "text", {"calib_min_total": 10}).n_total == n_strat
+    back = read_annotations(path)
+    assert calibration_from_annotations(back, 3, "text").to_dict() == tab_all.to_dict()
+    assert calibration_from_labels(back, 3, "text", {"calib_min_total": 10}, mode="stratified").n_total == n_strat
     # OCR 訓練資料：沒同意的工作要加 --include-unconsented；確認的行是正樣本
     root = Path(os.environ["MORTISE_JOBS"])
     res0 = build_dataset(tmp_path / "ds0", feedback=[root / job_id], jobs_root=root)

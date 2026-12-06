@@ -72,11 +72,19 @@
     {"source": "quick_label", "question_id", "answer_id", "kind"（text_line／table_cell／role），
      "method": "uncertain"（挑最沒把握的）或 "stratified"（依信心區間分層隨機抽的），
      "stratum"（例如 "text:0.70-0.85"）, "stratum_size"（那一層當時可以出的題數）, "stratum_rank"（在那一層隨機順序裡的位置）,
-     "inclusion_probability"（抽到的機率，傾向分數：分層抽的是 (位置 + 1) ÷ 層的大小；挑最沒把握的是 1，不是隨機的）, "u"（隨機數）}
-  為什麼要分層：只挑最沒把握的題目，高信心的區間幾乎沒有樣本，校準表會只靠低信心的資料外插；而且挑題若用了信心值以外的線索，
-  同一個信心值底下挑到的也會比較常錯。所以每次出題混入一部分「在每個信心區間隨機抽」的題目（比例見 api/labeling.py 的 DEFAULT_PARAMS），
-  calibration_from_labels(mode="stratified") 只用這些題目、以 1 ÷ 抽到的機率加權建表，輸出格式與 calibration_from_annotations 相同。
-  已知限制：「跳過」與使用者先在別處改過的元素不再出題（視為與對錯無關的缺漏）；抽到的機率是依當時的層大小算的近似值。
+     "inclusion_probability"（出題當下抽到的機率，傾向分數：分層抽的是 (位置 + 1) ÷ 層的大小；挑最沒把握的是 1，不是隨機的）, "u"（隨機數）}
+  為什麼要混入分層隨機抽的題目：只挑最沒把握的題目，高信心的區間完全沒有樣本，校準表在那一段只能照最後一個有資料的箱子畫平，
+  高信心的值全部被壓低。合成母體的模擬（20 份工作、每份 120 行、每份答 20 題、重複 200 次；真正的可靠度是信心值的三次方；
+  2026-12-06）：校準後所有行的平均誤差——不校準 0.19、只挑最沒把握的 0.31（比不校準還差）、混入 30% 分層隨機 0.06 到 0.07。
+  權重（label_design_weights，事後依實際答了幾題算；出題當下記的 inclusion_probability 只在缺資料時備用）：
+    挑題只看信心值（加上固定的隨機數），所以同一個信心值底下「被問到的」和「沒被問到的」一樣容易錯：全部標註不加權建的校準表
+    本來就不偏（同一個模擬：不加權 0.058、加權 0.065、只用分層題目 0.068；每份答 60 題時 0.030、0.036、0.046）。
+    加權修正的是兩件事：一個箱跨兩層、或跨過「最沒把握的」問到的門檻時箱內的比例；以及 ECE——不加權的 ECE 只是「問過的題目」的
+    （低信心的題目佔太多：模擬裡報 0.31，真正的是 0.19），加權後才是「所有元素」的（報 0.19）。
+    calibration_from_annotations（python -m mortise.eval calibrate）在資料帶有抽題資訊時自動加權（scope 後面有 :weighted）；
+    calibration_from_labels 可以指定 combined（預設）、stratified（只用分層題目）、all（不加權），輸出格式都相同。
+  已知限制：「跳過」與使用者先在別處改過的元素不再出題（視為與對錯無關的缺漏）；模擬的母體是合成的，真實文件還沒驗證；
+  如果以後挑題用了信心值以外的線索（例如字的長度、版面位置），不加權的校準表就會偏，那時要用 stratified 或 combined。
 
 已知限制：
 - 只有「明確」的修正與確認才算數；使用者看過但沒動的欄位不會自動當成正確（那會讓可靠度偏高）。
@@ -111,6 +119,7 @@ DEFAULT_PARAMS: dict[str, Any] = {
     "calib_min_per_bin": 5,  # 一箱至少幾筆才算有效箱（筆）
     "calib_min_bins": 2,  # 至少要有幾個有效箱才能內插（箱）
     "calib_min_each": 5,  # 「被修正的」與「沒被修正的」各至少幾筆（筆）：只有一種時有選擇偏差，不建表
+    "calib_max_bin_share": 0.5,  # （初始值）加權校準（快速檢查的資料）：等寬分箱裡有一箱超過這個比例的資料，就改用等量分箱（0 到 1）。依據：合成掃描 68 筆標註有 65 筆（96%）擠在 0.9 到 1.0 那一箱；信心值分散的合成母體（模擬 20 份工作）最大的一箱佔 19% 到 32%，不會觸發
 }
 
 
@@ -984,10 +993,19 @@ def build_calibration(pairs: Iterable[tuple[float, bool]], params: dict | None =
 
 
 def calibration_from_annotations(annotations: list[dict[str, Any]], stage: Optional[int] = None, field_name: Optional[str] = None,
-                                 params: dict | None = None) -> CalibrationTable:
+                                 params: dict | None = None, weighting: str = "auto") -> CalibrationTable:
+    """由標註資料建校準表（python -m mortise.eval calibrate 用的就是這個）。
+    weighting（2026-12 追加）："auto"：資料裡有快速檢查的抽題資訊（sampling）時，用設計權重（label_design_weights 的 combined：
+    每筆標註代表幾個元素），scope 後面加 :weighted；沒有抽題資訊的資料和以前完全一樣（不加權）。"none"：一律不加權。
+    輸出格式不變。為什麼要加權、差多少，見開頭「五」。"""
     rows = [r for r in annotations if r.get("system_confidence") is not None and not r.get("system_was_user") and (stage is None or r["stage"] == stage)
             and (field_name is None or r["field"] == field_name)]
     scope = "all" if stage is None and field_name is None else f"{stage if stage is not None else '*'}:{field_name or '*'}"
+    if weighting not in ("auto", "none"):
+        raise ValueError(f"不認得的 weighting：{weighting}（可用 auto、none）")
+    if weighting == "auto" and any(isinstance(r.get("sampling"), dict) and r["sampling"].get("method") for r in rows):
+        w = label_design_weights(rows, "combined")
+        return build_weighted_calibration([(r["system_confidence"], not r["corrected"], wi) for r, wi in zip(rows, w) if wi is not None], params, scope + ":weighted")
     return build_calibration([(r["system_confidence"], not r["corrected"]) for r in rows], params, scope)
 
 
@@ -1113,26 +1131,55 @@ def add_job_labels(fb: Feedback, job_dir: Path) -> Feedback:
     return fb
 
 
+def _equal_count_edges(confs: list[float], n_bins: int) -> list[float]:
+    """等量分箱的邊界：把信心值由小到大排好、切成筆數差不多的 n_bins 段，邊界放在相鄰兩個不同的值中間（一樣的值不拆開）。
+    回傳 [0.0, …, 1.0]；值都一樣時只有一箱。"""
+    xs = sorted(float(c) for c in confs)
+    edges = [0.0]
+    for k in range(1, max(1, n_bins)):
+        i = round(k * len(xs) / n_bins)
+        while 0 < i < len(xs) and xs[i] == xs[i - 1]:
+            i += 1  # 一樣的值放在同一箱
+        if 0 < i < len(xs):
+            mid = (xs[i - 1] + xs[i]) / 2.0
+            if mid > edges[-1]:
+                edges.append(mid)
+    edges.append(1.0)
+    return edges
+
+
 def build_weighted_calibration(items: Iterable[tuple[float, bool, float]], params: dict | None = None, scope: str = "all") -> CalibrationTable:
-    """加權版的 build_calibration：items 是（系統信心值、是否正確、權重）。權重是抽到機率的倒數（1 ÷ 傾向分數）：
+    """加權版的 build_calibration：items 是（系統信心值、是否正確、權重）。權重是「這一筆代表幾個元素」（label_design_weights）：
     各箱的平均信心值與可靠度用加權平均，ECE 與 PAV 也用權重；「夠不夠」的門檻（總數、每箱、對錯各幾筆）看實際筆數（不看權重）。
-    輸出格式與 build_calibration 相同。"""
+    分箱：先用 calib_bins 個等寬的箱（和 build_calibration 一樣）。信心值太集中時——有效的箱不到 calib_min_bins 個，或有一箱裝了
+    超過 calib_max_bin_share 的資料——改用等量分箱（每箱筆數差不多，至少 2 × calib_min_per_bin 筆），scope 後面加 :quantile。
+    為什麼：文字辨識的信心值常常擠在 0.95 以上（合成掃描 3 頁 90 行：中位數 0.9997，68 筆標註有 65 筆落在 0.9 到 1.0 那一箱，
+    等寬分箱建不出表；2026-12-06）。輸出格式與 build_calibration 相同（等量分箱時箱數與邊界不是固定的）。"""
     p = _p(params)
     data = [(float(c), bool(ok), float(w)) for c, ok, w in items if c is not None and w is not None and float(w) > 0]
-    nb = int(p["calib_bins"])
-    edges = np.linspace(0.0, 1.0, nb + 1)
-    bins, weights = [], []
-    for k in range(nb):
-        lo, hi = float(edges[k]), float(edges[k + 1])
-        sel = [(c, ok, w) for c, ok, w in data if (lo <= c < hi) or (k == nb - 1 and c == 1.0)]
-        wsum = sum(w for _, _, w in sel)
-        bins.append(CalibrationBin(lo, hi, len(sel), float(sum(c * w for c, _, w in sel) / wsum) if sel else None,
-                                   float(sum(ok * w for _, ok, w in sel) / wsum) if sel else None))
-        weights.append(wsum)
     n = len(data)
-    valid = [(b, w) for b, w in zip(bins, weights) if b.n >= p["calib_min_per_bin"]]
+
+    def make(edges: list[float]) -> tuple[list[CalibrationBin], list[float]]:
+        bins, weights = [], []
+        for k in range(len(edges) - 1):
+            lo, hi = float(edges[k]), float(edges[k + 1])
+            sel = [(c, ok, w) for c, ok, w in data if (lo <= c < hi) or (k == len(edges) - 2 and c == hi)]
+            wsum = sum(w for _, _, w in sel)
+            bins.append(CalibrationBin(lo, hi, len(sel), float(sum(c * w for c, _, w in sel) / wsum) if sel else None,
+                                       float(sum(ok * w for _, ok, w in sel) / wsum) if sel else None))
+            weights.append(wsum)
+        return bins, weights
+
+    bins, weights = make([float(e) for e in np.linspace(0.0, 1.0, int(p["calib_bins"]) + 1)])
     if n < p["calib_min_total"]:
         return CalibrationTable(bins, n, False, f"樣本不足：只有 {n} 筆，至少需要 {p['calib_min_total']} 筆才建校準表。", None, scope=scope)
+    valid = [(b, w) for b, w in zip(bins, weights) if b.n >= p["calib_min_per_bin"]]
+    if len(valid) < p["calib_min_bins"] or max(b.n for b in bins) > float(p["calib_max_bin_share"]) * n:
+        n_bins = max(int(p["calib_min_bins"]), min(int(p["calib_bins"]), n // (2 * max(1, int(p["calib_min_per_bin"])))))
+        q_bins, q_weights = make(_equal_count_edges([c for c, _, _ in data], n_bins))
+        q_valid = [(b, w) for b, w in zip(q_bins, q_weights) if b.n >= p["calib_min_per_bin"]]
+        if len(q_valid) > len(valid):
+            bins, weights, valid, scope = q_bins, q_weights, q_valid, scope + ":quantile"
     if len(valid) < p["calib_min_bins"]:
         return CalibrationTable(bins, n, False, f"有效分箱不足：只有 {len(valid)} 箱達到每箱 {p['calib_min_per_bin']} 筆（信心值太集中）。", None, scope=scope)
     n_ok = sum(1 for _, ok, _ in data if ok)
@@ -1151,27 +1198,22 @@ def _label_rows(annotations: list[dict[str, Any]], stage: Optional[int], field_n
 
 
 def calibration_from_labels(annotations: list[dict[str, Any]], stage: Optional[int] = None, field_name: Optional[str] = None,
-                            params: dict | None = None, mode: str = "stratified") -> CalibrationTable:
-    """用快速檢查的抽題資訊建校準表（見開頭「五」）。
-      mode = "stratified"：只用「分層隨機抽到的」題目（sampling.method = stratified），每筆的權重是 1 ÷ 抽到的機率
-        （inclusion_probability）。這些題目在每個信心區間裡是隨機抽的，可靠度不會因為「專挑最沒把握的」而偏低。
-      mode = "all"：全部的標註資料、不加權（與 calibration_from_annotations 相同）。
-    輸出格式與 calibration_from_annotations 相同（scope 後面加 :stratified）。"""
+                            params: dict | None = None, mode: str = "combined") -> CalibrationTable:
+    """用快速檢查的抽題資訊建校準表（見開頭「五」；權重的算法見 label_design_weights）。
+      mode = "combined"（預設）：全部的標註都用，每筆依「它代表幾個元素」加權。校準表和不加權的差不多準，
+        而且表上的 ECE 是「所有元素」的校準誤差（不加權的 ECE 只是「問過的題目」的，低信心的題目佔太多，會高估）。
+      mode = "stratified"：只用「分層隨機抽到的」題目（保守的對照：完全不靠「最沒把握的」那些題目）。資料少時雜訊比較大。
+      mode = "all"：全部的標註資料、不加權（calibration_from_annotations 的 weighting="none"）。
+    輸出格式與 calibration_from_annotations 相同（scope 後面加 :weighted 或 :stratified）。"""
     rows = _label_rows(annotations, stage, field_name)
     scope = f"{stage if stage is not None else '*'}:{field_name or '*'}"
     if mode == "all":
         return build_calibration([(r["system_confidence"], not r["corrected"]) for r in rows], params, scope)
-    if mode != "stratified":
-        raise ValueError(f"不認得的 mode：{mode}（可用 stratified、all）")
-    items = []
-    for r in rows:
-        s = r.get("sampling") or {}
-        if s.get("method") != "stratified":
-            continue
-        pi = s.get("inclusion_probability")
-        w = 1.0 / float(pi) if isinstance(pi, (int, float)) and 0 < float(pi) <= 1 else 1.0
-        items.append((r["system_confidence"], not r["corrected"], w))
-    return build_weighted_calibration(items, params, scope + ":stratified")
+    if mode not in ("stratified", "combined"):
+        raise ValueError(f"不認得的 mode：{mode}（可用 combined、stratified、all）")
+    w = label_design_weights(rows, mode)
+    items = [(r["system_confidence"], not r["corrected"], wi) for r, wi in zip(rows, w) if wi is not None]
+    return build_weighted_calibration(items, params, scope + (":weighted" if mode == "combined" else ":stratified"))
 
 
 def labeling_summary(annotations: list[dict[str, Any]], stage: Optional[int] = None, field_name: Optional[str] = None,
@@ -1183,13 +1225,76 @@ def labeling_summary(annotations: list[dict[str, Any]], stage: Optional[int] = N
     rows = _label_rows(annotations, stage, field_name)
     right = sum(1 for r in rows if not r["corrected"])
     by: dict[str, int] = {}
-    wsum = 0.0
     for r in rows:
         m = (r.get("sampling") or {}).get("method") or "other"
         by[m] = by.get(m, 0) + 1
-        if m == "stratified":
-            pi = (r.get("sampling") or {}).get("inclusion_probability")
-            wsum += 1.0 / float(pi) if isinstance(pi, (int, float)) and 0 < float(pi) <= 1 else 1.0
+    wsum = sum(w for w in label_design_weights(rows, "stratified") if w is not None)  # 分層抽到的題目一共代表幾個元素
     return {"rows": len(rows), "right": right, "wrong": len(rows) - right, "by_method": by, "stratified_weight_sum": round(wsum, 3),
             "more_total": max(0, int(p["calib_min_total"]) - len(rows)), "more_right": max(0, int(p["calib_min_each"]) - right),
             "more_wrong": max(0, int(p["calib_min_each"]) - (len(rows) - right))}
+
+
+def label_design_weights(rows: list[dict[str, Any]], mode: str = "combined") -> list[Optional[float]]:
+    """快速檢查的每一筆標註「代表幾個元素」（設計權重）。事後依實際答了幾題算，不直接用出題當下記的 inclusion_probability
+    （那是出題時的值：同一層先抽到的題目記的機率比較小，直接拿來當權重，同一層裡各題的權重會不一樣，只是多了雜訊）。
+    rows 是同一個階段、同一個欄位的標註資料（to_annotations 的列）；回傳和 rows 一樣長的權重，None 表示這個算法不用這一筆。
+
+      mode = "stratified"：只用分層隨機抽到的題目。同一份工作、同一層裡每題的權重 = 層的大小 ÷ 那一層分層抽到並答了的題數
+        （分層簡單隨機抽樣的標準權重）。沒有層的資訊時退回 1 ÷ inclusion_probability。
+      mode = "combined"：全部的題目都用。每份工作裡，「最沒把握的」是從信心值最低的開始全部問完的，所以信心值不超過
+        「最沒把握的題目裡最高的那個信心值」（門檻）的題目，每題只代表它自己（權重 1）；門檻以上的題目只有分層隨機抽到的，
+        每題代表 （層的大小 − 那一層門檻以下已經問過的題數）÷ 那一層門檻以上分層抽到的題數。
+        不是快速檢查來的資料（使用者自己動手改的、按「這個元素是對的」的）每筆代表它自己（權重 1）。
+    已知限制：「跳過」的題目沒有人代表（視為與對錯無關的缺漏）；層的大小取那一層出題時記下的最大值。"""
+    if mode not in ("stratified", "combined"):
+        raise ValueError(f"不認得的 mode：{mode}（可用 stratified、combined）")
+
+    def samp(r: dict[str, Any]) -> dict[str, Any]:
+        s = r.get("sampling")
+        return s if isinstance(s, dict) else {}
+
+    def fallback(s: dict[str, Any]) -> float:
+        pi = s.get("inclusion_probability")
+        return 1.0 / float(pi) if isinstance(pi, (int, float)) and 0 < float(pi) <= 1 else 1.0
+
+    tau: dict[Any, float] = {}  # 每份工作「最沒把握的」問到多高的信心值
+    if mode == "combined":
+        for r in rows:
+            if samp(r).get("method") == "uncertain" and r.get("system_confidence") is not None:
+                tau[r.get("sample")] = max(tau.get(r.get("sample"), -1.0), float(r["system_confidence"]))
+    size: dict[tuple, int] = {}  # （工作、層）→ 層的大小
+    n_rand: dict[tuple, int] = {}  # （工作、層）→ 分層抽到、在門檻以上的題數
+    n_low: dict[tuple, int] = {}  # （工作、層）→ 門檻以下已經問過的題數（兩種抽法都算）
+    for r in rows:
+        s = samp(r)
+        if not s.get("method") or not s.get("stratum"):
+            continue
+        key = (r.get("sample"), s.get("stratum"))
+        if isinstance(s.get("stratum_size"), (int, float)):
+            size[key] = max(size.get(key, 0), int(s["stratum_size"]))
+        conf = r.get("system_confidence")
+        low = mode == "combined" and conf is not None and float(conf) <= tau.get(r.get("sample"), -1.0)
+        if low:
+            n_low[key] = n_low.get(key, 0) + 1
+        elif s.get("method") == "stratified":
+            n_rand[key] = n_rand.get(key, 0) + 1
+    out: list[Optional[float]] = []
+    for r in rows:
+        s = samp(r)
+        method = s.get("method")
+        if not method:
+            out.append(1.0 if mode == "combined" else None)
+            continue
+        conf = r.get("system_confidence")
+        if mode == "combined" and (method != "stratified" or (conf is not None and float(conf) <= tau.get(r.get("sample"), -1.0))):
+            out.append(1.0)
+            continue
+        if method != "stratified":
+            out.append(None)
+            continue
+        key = (r.get("sample"), s.get("stratum"))
+        if key in size and n_rand.get(key):
+            out.append(max(1.0, (size[key] - n_low.get(key, 0)) / n_rand[key]))
+        else:
+            out.append(fallback(s))
+    return out

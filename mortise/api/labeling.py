@@ -3,7 +3,8 @@
 系統挑出最沒把握的地方，一題一題給使用者判斷「對／錯」（錯的可以順手打正確的字），變成信心值校準與文字辨識的訓練資料。
 
     GET  /api/jobs/{id}/label-queue?limit=20     要問的題目（見 queue 的說明）
-    GET  /api/jobs/{id}/pages/{n}/crop?box=x0,y0,x1,y1&width=720   原圖（攤平後的工作影像）上的一塊，JPEG
+    GET  /api/jobs/{id}/pages/{n}/crop?box=x0,y0,x1,y1&width=720[&focus=x0,y0,x1,y1]   原圖（攤平後的工作影像）上的一塊，JPEG；
+                                                 有 focus 時那一塊以外的地方刷淡（讓人一眼看出問的是哪一行）
     POST /api/jobs/{id}/labels                   回答（一次可以送好幾筆；同一個 answer_id 重送不會重複）
     POST /api/jobs/{id}/labels/undo              復原一題（指定 answer_id，或最後一題）；已經套用的修正不能復原
     GET  /api/jobs/{id}/labels                   回答的統計、還沒套用的修正（CorrectionIn 格式）、還差幾筆可以校準信心值
@@ -12,6 +13,7 @@
 題目（label-queue 的 questions，每題）：
     id、kind（text_line：③的文字行；table_cell：表格裡的字（也是③的文字行）；role：④的段落角色）、page（從 1 起算）、
     element_id、field（text 或 role）、target_stage（3 或 4）、image（裁切圖網址，前端可以加 &width=）、box（裁切範圍，頁寬為 1 的相對單位）、
+    focus（文字題：那一行本身的範圍，單位同 box；裁切圖上這個範圍以外會刷淡。角色題是 null）、
     system_value（系統的答案）、confidence（系統的信心值）、choices（role 題的選項）、
     reason（為什麼挑這題：{"code": "low_confidence", "rank", "of"} 或 {"code": "random_check", "stratum"}）、
     sampling（抽題方式與機率，見 mortise/eval/feedback.py 開頭「五」）。
@@ -23,8 +25,9 @@
     分層：題目依種類（文字、角色）與信心區間（strata_cuts：0.5、0.7、0.85、0.95）分層；每一層的題目依一個固定的隨機數 u
     （由工作編號與題目編號算出，每次都一樣）排成隨機順序，分層抽題就是「依序取下一題」，所以抽到的機率是（位置 + 1）÷ 層的大小。
     名額先依種類分（文字 80%、角色 20%），同一種類裡「目前抽得最少的層」先抽（各信心區間的樣本數盡量一樣多）。
-    最沒把握的：依 1 − 信心值排序；角色題最多佔 role_uncertain_share（文字題不夠時不限）。
-    兩種題目交錯出現（使用者中途停下時兩種都有）。已經回答（含跳過）的、已經被使用者修正的元素不再出題。
+    最沒把握的：依 1 − 信心值排序；角色題最多佔 role_uncertain_share（文字題不夠時不限）。出題順序是文字題在前、角色題在後
+    （各自由最沒把握的開始）：讀字是最主要的事，角色的信心值又常常整批一樣低，不讓它們佔掉開頭。
+    兩種抽法的題目交錯出現（使用者中途停下時兩種都有）。已經回答（含跳過）的、已經被使用者修正的元素不再出題。
 
 回答怎麼存：工作目錄 labels/labels.json（隨工作在保留期限後刪除）。每筆回答帶著當時的題目（系統值與信心值快照、抽題方式）。
     轉成回饋格式（mortise.feedback/1）的方法在 mortise/eval/feedback.py 的 labels_feedback_items：
@@ -64,7 +67,7 @@ DEFAULT_PARAMS: dict[str, Any] = {
     "limit_default": 20,  # 一次出幾題（題）：約 1 分鐘（每題 2 到 3 秒）
     "limit_max": 60,  # 一次最多出幾題（題）
     "random_share": 0.3,  # 分層隨機抽的比例（0 到 1）：20 題裡 6 題。理由見開頭「怎麼挑題」
-    "strata_cuts": [0.5, 0.7, 0.85, 0.95],  # 信心區間的分界（與 calibrate 的 10 個等寬分箱對齊：每個分界都是箱的邊界）
+    "strata_cuts": [0.5, 0.7, 0.85, 0.95],  # 信心區間的分界：0.5、0.7 是 calibrate 10 個等寬分箱的邊界；0.85、0.95 把高信心那一段切細（多數的行在 0.85 以上）。一個箱跨兩層時靠權重修正（feedback.label_design_weights）。試過再加 0.99、0.999（合成掃描有九成的行在 0.95 以上）：信心值擠在 1 附近的合成母體模擬（20 份工作各答 20 題、100 次），校準後的平均誤差 0.039，沒有比現在的 0.033 好，所以不加（2026-12-06）
     "group_share": {"text": 0.8, "role": 0.2},  # 分層隨機抽的名額怎麼分給兩種題目（20 題時：文字 5 題、角色 1 題）
     "role_uncertain_share": 0.15,  # 「最沒把握的」名額裡角色題最多佔多少（文字題不夠時不限）
     "crop_pad_x_em": 0.8,  # 文字行的裁切：左右各留幾個行高
@@ -74,6 +77,7 @@ DEFAULT_PARAMS: dict[str, Any] = {
     "crop_width_max": 1600,  # 裁切圖寬度上限（像素）
     "crop_upscale_max": 3.0,  # 最多放大幾倍（短短一行字不要放大成一大片糊的圖）
     "crop_jpeg_quality": 85,  # JPEG 品質（1 到 100）
+    "crop_dim_outside": 0.5,  # （初始值）文字題的裁切圖：那一行以外的地方混入多少白色（0 不刷淡，1 全白）。依據：表格、行距小的段落裁出來會看到上下兩行完整的字（合成照片的表格題看得到三列），不刷淡分不出問的是哪一行；0.5 時旁邊的字還讀得出來
 }
 
 ROLE_CHOICES = ["title", "subtitle", "body", "caption", "header", "footer", "page_number", "footnote"]
@@ -180,6 +184,7 @@ class Cand:
     box: tuple[float, float, float, float]  # 裁切範圍（相對單位，頁寬為 1）
     u: float = 0.0
     stratum: str = ""
+    focus: Optional[tuple[float, float, float, float]] = None  # 文字題：那一行本身的範圍（裁切圖上以外的地方刷淡）
 
 
 def _u01(*parts: Any) -> float:
@@ -251,7 +256,7 @@ def candidates(pipe, job_id: str, params: Optional[dict] = None) -> list[Cand]:
             h = max(1e-4, b[3] - b[1])
             kind = "table_cell" if par in in_table else "text_line"
             out.append(Cand(question_id("text", pi, line.id, "text"), kind, "text", pi, line.id, "text", 3, text, float(line.text_confidence),
-                            _pad_box(b, p["crop_pad_x_em"] * h, p["crop_pad_y_em"] * h, aspect)))
+                            _pad_box(b, p["crop_pad_x_em"] * h, p["crop_pad_y_em"] * h, aspect), focus=(float(b[0]), float(b[1]), float(b[2]), float(b[3]))))
         if lay is None:
             continue
         for par in lay.paragraphs:
@@ -351,6 +356,9 @@ def select(cands: list[Cand], labels: dict[str, Any], limit: int, params: Option
             n_role += 1
         unc.append((c, {"method": "uncertain", "stratum": c.stratum, "stratum_size": len(strata[c.stratum]), "stratum_rank": rank[c.id],
                         "inclusion_probability": 1.0, "priority_rank": i + 1, "u": round(c.u, 6)}))
+    # 文字題先問、角色題排後面（各自仍由最沒把握的開始）：讀字是最主要的事，使用者中途停下時先拿到的是文字的答案；
+    # 角色的信心值常常整批一樣低（例如照片的內文都是 0.6），不要讓它們佔掉開頭
+    unc.sort(key=lambda t: t[0].group != "text")
     rand = sorted(picked.values(), key=lambda t: (t[0].u, t[0].id))
     total = len(unc) + len(rand)
     slots = {min(total - 1, int((k + 0.5) * total / len(rand))) for k in range(len(rand))} if rand else set()
@@ -373,12 +381,15 @@ def _question_json(job_id: str, c: Cand, sampling: dict[str, Any], low_rank: dic
     q = {"id": c.id, "kind": c.kind, "page": c.page_index + 1, "page_index": c.page_index, "element_id": c.element_id, "field": c.field,
          "target_stage": c.target_stage, "box": box, "system_value": c.system_value, "confidence": round(c.confidence, 6), "reason": reason,
          "sampling": sampling, "choices": ROLE_CHOICES if c.field == "role" else None}
-    q["image"] = crop_url(job_id, c.page_index + 1, box, width)
+    q["focus"] = [round(v, 5) for v in c.focus] if c.focus else None
+    q["image"] = crop_url(job_id, c.page_index + 1, box, width, q["focus"])
     return q
 
 
-def crop_url(job_id: str, page: int, box: list[float], width: Optional[int] = None) -> str:
+def crop_url(job_id: str, page: int, box: list[float], width: Optional[int] = None, focus: Optional[list[float]] = None) -> str:
     url = f"/api/jobs/{job_id}/pages/{page}/crop?box={','.join(f'{v:.5f}' for v in box)}"
+    if focus:
+        url += f"&focus={','.join(f'{v:.5f}' for v in focus)}"
     return url + (f"&width={int(width)}" if width else "")
 
 
@@ -441,17 +452,25 @@ def _working_image(pipe, n: int):
 
 @router.get("/api/jobs/{job_id}/pages/{n}/crop")
 def page_crop(request: Request, job_id: str, n: int, box: str = Query(..., description="x0,y0,x1,y1（頁寬為 1 的相對單位，原點左上）"),
-              width: Optional[int] = Query(None, ge=32, le=4000)) -> Response:
+              width: Optional[int] = Query(None, ge=32, le=4000),
+              focus: Optional[str] = Query(None, description="x0,y0,x1,y1（單位同 box）：這個範圍以外的地方刷淡")) -> Response:
     """攤平後的工作影像（③辨識看的那一張）上的一塊，JPEG。寬度不超過 crop_width_max，也不放大超過 crop_upscale_max 倍。
-    同一塊、同一寬度有 ETag（工作重跑、影像改變時跟著變）。"""
+    有 focus 時，那個範圍以外的地方混入白色（crop_dim_outside），讓人一眼看出問的是哪一行；這張圖只給人看，不是訓練資料
+    （訓練用的行影像由 eval/ocr_dataset.py 另外從工作影像裁）。同一塊、同一寬度、同一個 focus 有 ETag（工作重跑、影像改變時跟著變）。"""
     pipe = _pipe(job_id)
     p = _params()
-    try:
-        vals = [float(v) for v in box.split(",")]
-    except ValueError:
-        raise HTTPException(422, "box 要是四個數字：x0,y0,x1,y1。")
-    if len(vals) != 4 or not all(math.isfinite(v) for v in vals):
-        raise HTTPException(422, "box 要是四個數字：x0,y0,x1,y1。")
+
+    def four(text: str, name: str) -> list[float]:
+        try:
+            out = [float(v) for v in text.split(",")]
+        except ValueError:
+            raise HTTPException(422, f"{name} 要是四個數字：x0,y0,x1,y1。")
+        if len(out) != 4 or not all(math.isfinite(v) for v in out):
+            raise HTTPException(422, f"{name} 要是四個數字：x0,y0,x1,y1。")
+        return out
+
+    vals = four(box, "box")
+    fvals = four(focus, "focus") if focus else None
     x0, y0, x1, y1 = vals
     if x1 <= x0 or y1 <= y0:
         raise HTTPException(422, "box 的範圍是空的。")
@@ -464,11 +483,20 @@ def page_crop(request: Request, job_id: str, n: int, box: str = Query(..., descr
         raise HTTPException(422, "box 在頁面外面。")
     want = min(int(width or p["crop_width_default"]), int(p["crop_width_max"]), int(round((a[2] - a[0]) * float(p["crop_upscale_max"]))))
     want = max(16, want)
-    etag = '"' + hashlib.sha256(f"{stamp}|{a}|{want}".encode("utf-8")).hexdigest()[:20] + '"'
+    dim = float(p["crop_dim_outside"]) if fvals else 0.0
+    etag = '"' + hashlib.sha256(f"{stamp}|{a}|{want}|{fvals}|{dim}".encode("utf-8")).hexdigest()[:20] + '"'
     headers = {"Cache-Control": "private, no-cache", "ETag": etag}
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
     crop = im.crop(a)
+    if fvals and dim > 0:
+        # 那一行在裁切圖裡的位置（像素）；範圍是空的或整張都是就不刷
+        f = (max(0, int(math.floor(fvals[0] * W)) - a[0]), max(0, int(math.floor(fvals[1] * W)) - a[1]),
+             min(crop.size[0], int(math.ceil(fvals[2] * W)) - a[0]), min(crop.size[1], int(math.ceil(fvals[3] * W)) - a[1]))
+        if f[2] - f[0] >= 2 and f[3] - f[1] >= 2 and (f[2] - f[0], f[3] - f[1]) != crop.size:
+            faded = Image.blend(crop, Image.new("RGB", crop.size, (255, 255, 255)), min(1.0, dim))
+            faded.paste(crop.crop(f), (f[0], f[1]))
+            crop = faded
     out_h = max(1, round(want * crop.size[1] / crop.size[0]))
     if (want, out_h) != crop.size:
         crop = crop.resize((want, out_h), Image.LANCZOS)
@@ -526,8 +554,11 @@ def pending_corrections(labels: dict[str, Any], applied: set[tuple]) -> list[dic
 
 
 def _server_calibration() -> dict[str, Any]:
-    """這台伺服器上所有工作的快速檢查（文字題）累積了多少可以拿來校準的資料、還差多少（calibrate 的門檻）。"""
-    from ..eval.feedback import labeling_summary
+    """這台伺服器上所有工作的快速檢查（文字題）累積了多少可以拿來校準的資料、還差多少。
+    夠不夠看的是真的建一次校準表（feedback.calibration_from_labels，全部的答案依設計權重加權）：
+    至少 calib_min_total 筆、對與錯各至少 calib_min_each 筆、至少兩個信心區間各有 calib_min_per_bin 筆。"""
+    from ..eval.feedback import _p as feedback_params
+    from ..eval.feedback import calibration_from_labels, labeling_summary
 
     rows = []
     root = Path(_jobs().root)
@@ -539,15 +570,14 @@ def _server_calibration() -> dict[str, Any]:
         for a in _answered(data).values():
             q = a.get("question") or {}
             if a.get("answer") in ("right", "wrong") and q.get("field") == "text" and q.get("confidence") is not None:
-                rows.append({"stage": 3, "field": "text", "system_confidence": q.get("confidence"), "corrected": a.get("answer") == "wrong",
-                             "sampling": q.get("sampling")})
+                rows.append({"sample": f.parent.parent.name, "stage": 3, "field": "text", "system_confidence": q.get("confidence"),
+                             "corrected": a.get("answer") == "wrong", "sampling": q.get("sampling")})
     s = labeling_summary(rows, 3, "text")
-    # 分層校準（只用隨機抽的題目）要 calib_min_total 筆隨機題；每答 1 題平均有 random_share 題是隨機抽的
-    from ..eval.feedback import _p as feedback_params
-
-    need = max(0, int(feedback_params(None)["calib_min_total"]) - int(s["by_method"].get("stratified", 0)))
-    share = max(1e-6, float(_params()["random_share"]))
-    return {"field": "text", **s, "more_stratified": need, "more_answers": int(math.ceil(need / share)) if need else max(s["more_right"], s["more_wrong"])}
+    tab = calibration_from_labels(rows, 3, "text")
+    need = max(s["more_total"], s["more_right"], s["more_wrong"])
+    if not tab.sufficient and need == 0:  # 筆數夠了，但信心值太集中（有效的信心區間不到兩個）：再答一些
+        need = int(feedback_params(None)["calib_min_per_bin"])
+    return {"field": "text", **s, "ready": bool(tab.sufficient), "ece": tab.ece, "more_answers": 0 if tab.sufficient else need}
 
 
 def _summary(pipe, labels: dict[str, Any]) -> dict[str, Any]:
@@ -595,8 +625,8 @@ def _sync_dataset(job_id: str, pipe, labels: dict[str, Any]) -> None:
 def labels_summary(job_id: str) -> dict[str, Any]:
     """回答的統計：answered（對＋錯）、right、wrong、fixed（錯而且給了答案）、skipped、pending（還沒套用的修正，CorrectionIn 格式）、
     applied（已套用、鎖定的）、undoable（可以復原的最後一題的 answer_id）、consented、
-    calibration（這台伺服器上快速檢查累積的文字題資料：rows、right、wrong、more_total 還差幾筆、more_right、more_wrong；
-    more_stratified 分層校準還差幾筆隨機題、more_answers 大約還要答幾題——網頁的「再累積 N 筆」用這個）。"""
+    calibration（這台伺服器上快速檢查累積的文字題資料：rows、right、wrong、by_method、more_total 還差幾筆、more_right、more_wrong；
+    ready 現在夠不夠建校準表、ece 加權後的校準誤差（不夠時是 null）、more_answers 大約還要答幾題——網頁的「再累積 N 筆」用這個）。"""
     pipe = _pipe(job_id)
     labels = _read(pipe)
     out = _summary(pipe, labels)
@@ -663,7 +693,7 @@ def undo_label(job_id: str, body: Optional[UndoIn] = None) -> dict[str, Any]:
     _sync_dataset(job_id, pipe, labels)
     q = dict(target.get("question") or {})
     if q.get("box"):
-        q["image"] = crop_url(job_id, int(q.get("page") or 1), q["box"], int(_params()["crop_width_default"]))
+        q["image"] = crop_url(job_id, int(q.get("page") or 1), q["box"], int(_params()["crop_width_default"]), q.get("focus"))
     q.pop("served_at", None)
     return {"undone": {k: v for k, v in target.items() if k != "question"}, "question": q or None, "summary": _summary(pipe, labels)}
 

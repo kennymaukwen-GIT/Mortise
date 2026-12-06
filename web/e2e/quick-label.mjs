@@ -108,7 +108,7 @@ async function current(page) {
 
 /** 等下一題出現（題目編號變了、圖載好了），回傳花的毫秒數（從 t0 起算，瀏覽器裡的 performance.now）。 */
 async function waitNext(page, before, t0) {
-  return page.evaluate(
+  const ms = await page.evaluate(
     async ([prev, start]) =>
       new Promise((done) => {
         const check = () => {
@@ -117,12 +117,15 @@ async function waitNext(page, before, t0) {
           const end = document.querySelector('[data-testid="ql-end"]');
           if (end) return done(performance.now() - start);
           if (c && c.dataset.question !== prev && img && img.complete && img.naturalWidth > 0) return done(performance.now() - start);
+          if (performance.now() - start > 15000) return done(-1); // 等太久：答案沒被收下（不要卡到整個測試逾時）
           requestAnimationFrame(check);
         };
         check();
       }),
     [before, t0],
   );
+  assert(ms >= 0, "next question did not appear within 15 s after " + before);
+  return ms;
 }
 
 /** 按一個按鈕作答，量從按下到下一題（含圖）出現的時間。 */
@@ -136,6 +139,8 @@ async function clickAnswer(page, testid) {
 /** 在卡片上滑：dir = right / left / up。手機用真的觸控事件（CDP），桌面用滑鼠拖。 */
 async function swipe(page, dir, input) {
   const card = page.getByTestId("ql-card");
+  // 等卡片的進場動畫跑完再量位置（自動化的手比人快：上一題一答完就開始滑下一題）
+  await card.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => undefined))));
   const bb = await card.boundingBox();
   const from = [bb.x + bb.width / 2, bb.y + bb.height * 0.6];
   const d = bb.width * 0.45;
@@ -195,6 +200,7 @@ async function story(page, tag, input) {
   // 2. 滑 6 題：右、右、左（不改字）、上、右、左（不改字）
   const plan = ["right", "right", "left", "up", "right", "left"];
   const answered = [];
+  const swipeMs = [];
   for (let k = 0; k < plan.length; k++) {
     const q = await current(page);
     const held = await swipe(page, plan[k], input);
@@ -202,12 +208,17 @@ async function story(page, tag, input) {
     const t0 = await page.evaluate(() => performance.now());
     await release(page, held);
     if (plan[k] === "left") {
-      await page.getByTestId("ql-fix").waitFor({ timeout: 5000 });
-      await page.getByText("不改，下一題").click();
+      // 文字題：出現輸入框，按「不改，下一題」；段落種類的題目：出現幾個種類的按鈕，按「不確定」
+      const keep = page.getByRole("button", { name: /^(不改，下一題|不確定)$/ });
+      await keep.waitFor({ timeout: 5000 });
+      if (/文字行|表格/.test(q.kind)) assert((await page.getByTestId("ql-fix").inputValue()) === q.text, "swipe left on text: input prefilled");
+      await keep.click();
     }
-    await waitNext(page, q.id, t0);
+    const ms = await waitNext(page, q.id, t0);
+    if (plan[k] !== "left") swipeMs.push(ms); // 放開手指到下一題（含圖）出現；含卡片飛出去的 160 毫秒
     answered.push({ ...q, via: "swipe-" + plan[k] });
   }
+  out.swipe_release_to_next_ms = { n: swipeMs.length, median: median(swipeMs), max: Math.round(Math.max(...swipeMs)) };
   let prog = await page.getByTestId("ql-progress").textContent();
   assert(prog.startsWith("7 /"), "after 6 swipes: " + prog);
 
@@ -254,7 +265,7 @@ async function story(page, tag, input) {
       lat.push(await waitNext(page, before, t0));
     }
   }
-  out.answer_to_next_ms = { n: lat.length, median: median(lat), max: Math.max(...lat) };
+  out.answer_to_next_ms = { n: lat.length, median: median(lat), max: Math.round(Math.max(...lat)) };
   const counts = await page.getByTestId("ql-counts").textContent();
   out.counts = counts;
   const apply = page.getByTestId("ql-apply");
