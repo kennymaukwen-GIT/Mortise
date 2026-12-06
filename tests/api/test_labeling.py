@@ -715,3 +715,238 @@ def test_simulated_60_answers_calibrate_and_ocr_dataset(client, tmp_path):
     assert all((tmp_path / "ds" / i["image"]).exists() and i["consented"] is False for i in pos)
     short = [e for e, v in confirmed.items() if 0 < len(clean_label(v)) <= 25]
     assert {i["element_id"] for i in pos} >= set(short)
+
+
+# ====================================================================== 審查 2026-12-06 之後的修正：重新對位、兩個視窗、鎖、邊界
+
+
+def _photo_jpeg(seed: int = 7) -> bytes:
+    """虛構的 tests/fixtures/doc_a4.pdf 拍成平放的手機照片（與 web/e2e/make_photo.py 的 flat 相同）。"""
+    from mortise.eval import synth
+
+    page, _ = synth.render_pdf_page(FX / "doc_a4.pdf", 0, dpi=110.0)
+    photo, _, _ = synth.degrade(page, "photo", seed, strength=0.6)
+    buf = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(photo)).save(buf, "JPEG", quality=88)
+    return buf.getvalue()
+
+
+def _texts(job_id: str) -> dict[str, str]:
+    from mortise.eval.runner import load_artifacts
+
+    return {t.id: t.text for el in load_artifacts(_pipe(job_id)).elements for t in el.texts}
+
+
+def _pdf_text(client, job_id: str) -> str:
+    import pypdfium2 as pdfium
+
+    r = client.get(f"/api/jobs/{job_id}/download/pdf")
+    assert r.status_code == 200
+    doc = pdfium.PdfDocument(r.content)
+    return re.sub(r"\s+", "", "".join(doc[i].get_textpage().get_text_range() for i in range(len(doc))))
+
+
+def _answer_and_apply(client, job_id: str, n_fix: int, tag: str, n_right: int = 3) -> tuple[list[dict], list[dict]]:
+    """答 n_fix 題「錯＋改字」（字是 tag 1、tag 2…）、n_right 題「對」，再套用。回傳（改字的題目、答對的題目）。"""
+    qs = [q for q in client.get(f"/api/jobs/{job_id}/label-queue?limit=20").json()["questions"] if q["field"] == "text"]
+    fix, ok = qs[:n_fix], qs[n_fix:n_fix + n_right]
+    answers = [{"answer_id": _aid(), "question_id": q["id"], "answer": "wrong", "value": f"{tag} {k + 1}"} for k, q in enumerate(fix)]
+    answers += [{"answer_id": _aid(), "question_id": q["id"], "answer": "right"} for q in ok]
+    assert {x["status"] for x in client.post(f"/api/jobs/{job_id}/labels", json={"answers": answers}).json()["results"]} == {"saved"}
+    r = client.post(f"/api/jobs/{job_id}/labels/apply")
+    assert r.status_code == 202 and r.json()["applied"] == n_fix
+    assert _wait(client, job_id)["status"] == "done"
+    return fix, ok
+
+
+def _rerun_page(client, job_id: str, kind: str) -> None:
+    """改紙張大小或把四角各拉 2 像素：從②重跑（工作影像變了，③④的元素位置與編號跟著變）。"""
+    if kind == "size":
+        body = [{"field": "size", "value": {"width": 210, "height": 297, "unit": "mm"}}]
+    else:
+        g = client.get(f"/api/jobs/{job_id}/pages/1/geometry").json()
+        body = [{"field": "corners", "page": 1, "value": [[p[0] + 2, p[1] + 2] for p in g["corners"]]}]
+    assert client.post(f"/api/jobs/{job_id}/corrections", json=body).status_code == 202
+    assert _wait(client, job_id)["status"] == "done"
+
+
+@pytest.fixture(scope="module")
+def photo_job(client):
+    return _upload(client, "phone.jpg", _photo_jpeg(7), "image/jpeg", consent=False)
+
+
+def test_match_anchor_rules():
+    """對位的判斷（原圖座標）：重疊多、字像 → 同一個；表格裡短短的數字外框寬窄差很多，但中心很近、字像 → 同一個；
+    相鄰的一行（不重疊、差一個行高以上）→ 不是；一個新元素只給一個錨點。"""
+    from mortise.api.labeling import _match
+
+    line = (100.0, 100.0, 300.0, 120.0)
+    assert _match([("a", line, "第一季營收")], [("n1", (101.0, 101.0, 299.0, 121.0), "第一季營收"), ("n2", (100.0, 125.0, 300.0, 145.0), "第一季營收")]) == {"a": "n1"}
+    num = (500.0, 300.0, 524.0, 312.0)
+    assert _match([("b", num, "1 ,480")], [("m", (503.0, 302.0, 540.0, 315.0), "1.480")]) == {"b": "m"}
+    assert _match([("c", line, "第一季營收")], [("next", (100.0, 124.0, 300.0, 144.0), "第二季營收")]) == {}
+    two = _match([("x", line, "合計"), ("y", (100.0, 101.0, 300.0, 121.0), "合計")], [("only", (100.0, 100.0, 300.0, 120.0), "合計")])
+    assert len(two) == 1 and list(two.values()) == ["only"]
+
+
+def test_applied_fixes_survive_page_rerun(client, photo_job):
+    """審查 H1：快速檢查改了 2 行字並套用之後，改紙張大小、再拉四角（都從②重跑、元素編號全換）：
+    改好的字仍在③與下載的 PDF 裡、/labels 仍是已套用且鎖定、沒有對不到的；答過的題目對到新的元素，不會再問。"""
+    from mortise.api import labeling as L
+
+    job_id = photo_job
+    fix, ok = _answer_and_apply(client, job_id, 2, "QL KEEP")
+    fixed_ids = [q["element_id"] for q in fix]
+    assert all(_texts(job_id)[e] == f"QL KEEP {k + 1}" for k, e in enumerate(fixed_ids))
+    anchors = json.loads((_pipe(job_id).dir / "anchors.json").read_text(encoding="utf-8"))["elements"]
+    assert set(fixed_ids) <= set(anchors) and all(anchors[e]["geom"]["source_to_page"] for e in fixed_ids)
+    before = set(_texts(job_id))
+    for kind in ("size", "corners"):
+        _rerun_page(client, job_id, kind)
+        now = _texts(job_id)
+        assert len(set(now) & before) <= len(fixed_ids) + 1  # 編號幾乎全換了（不然這個測試沒有測到東西）
+        assert [now.get(e) for e in fixed_ids] == ["QL KEEP 1", "QL KEEP 2"], kind  # 改好的字還在，編號對回原來的
+        pdf = _pdf_text(client, job_id)
+        assert "QLKEEP1" in pdf and "QLKEEP2" in pdf, kind
+        s = client.get(f"/api/jobs/{job_id}/labels").json()
+        assert (s["applied"], s["pending"], s["orphaned"]) == (2, [], []), kind
+        ans = next(a for a in _labels(job_id)["answers"] if a.get("value") == "QL KEEP 1")
+        lk = client.post(f"/api/jobs/{job_id}/labels", json={"answers": [{"answer_id": _aid(), "question_id": ans["question_id"], "answer": "right"}]})
+        assert lk.json()["results"][0]["status"] == "locked"
+        # 答過的（含答「對」的）都對到現在的元素；新的題目不包含它們
+        pipe = _pipe(job_id)
+        labels = _labels(job_id)
+        ctx = L._context(pipe, job_id, labels)
+        targets = {ctx.target(a["question"]["page_index"], a["question"]["element_id"]) for a in labels["answers"]}
+        assert None not in targets
+        qs = client.get(f"/api/jobs/{job_id}/label-queue?limit=60").json()["questions"]
+        assert not ({q["element_id"] for q in qs} & targets), kind
+        before = set(now)
+
+
+def test_lost_anchor_unlocks_then_orphans(client):
+    """錨點沒記到（例如這個功能上線前套用的修正）：②重跑後那一行的字回到系統讀的，/labels 不再說「已套用」，
+    而是用題目快照對到新元素、列成待套用（解鎖）；再套用一次就回來。題目快照也對不到時列在 orphaned，可以復原。"""
+    job_id = _upload(client, "phone2.jpg", _photo_jpeg(7), "image/jpeg", consent=False)
+    fix, _ = _answer_and_apply(client, job_id, 1, "QL LOST", n_right=0)
+    pipe_dir = _pipe(job_id).dir
+    (pipe_dir / "anchors.json").unlink()
+    _rerun_page(client, job_id, "size")
+    assert "QL LOST 1" not in _texts(job_id).values()  # 沒有錨點：③對不回來
+    s = client.get(f"/api/jobs/{job_id}/labels").json()
+    assert s["applied"] == 0 and s["orphaned"] == [] and len(s["pending"]) == 1
+    new_id = s["pending"][0]["element_id"]
+    assert new_id != fix[0]["element_id"] and new_id in _texts(job_id)
+    r = client.post(f"/api/jobs/{job_id}/labels/apply")
+    assert r.json()["applied"] == 1 and _wait(client, job_id)["status"] == "done"
+    assert _texts(job_id)[new_id] == "QL LOST 1"
+    assert client.get(f"/api/jobs/{job_id}/labels").json()["applied"] == 1
+    # 錨點與題目快照都對不到（那一塊被裁掉）：列為對不到、不鎖定
+    (pipe_dir / "anchors.json").unlink()
+    path = pipe_dir / "labels" / "labels.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for a in data["answers"]:
+        a["question"]["anchor"]["box"] = [0.9, 0.0, 0.95, 0.004]
+        a["question"]["anchor"]["text"] = "zzzz"
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    _rerun_page(client, job_id, "corners")
+    s = client.get(f"/api/jobs/{job_id}/labels").json()
+    assert s["applied"] == 0 and s["pending"] == [] and [o["value"] for o in s["orphaned"]] == ["QL LOST 1"]
+    assert client.post(f"/api/jobs/{job_id}/labels/undo", json={"answer_id": s["orphaned"][0]["answer_id"]}).status_code == 200
+
+
+def test_apply_from_two_windows_once(client, scan):
+    """審查：兩個視窗同時按「套用」——伺服器在鎖裡算還沒套用的，只加一次修正單（另一個回 applied 0）。"""
+    import threading
+
+    job_id, _ = scan
+    assert _wait(client, job_id)["status"] == "done"
+    q = next(q for q in client.get(f"/api/jobs/{job_id}/label-queue?limit=20").json()["questions"] if q["field"] == "text")
+    client.post(f"/api/jobs/{job_id}/labels", json={"answers": [{"answer_id": _aid(), "question_id": q["id"], "answer": "wrong", "value": "TWO TABS"}]})
+    out = []
+    ts = [threading.Thread(target=lambda: out.append(client.post(f"/api/jobs/{job_id}/labels/apply").json()["applied"])) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert sorted(out) == [0, 1]
+    assert sum(1 for c in _pipe(job_id).corrections if c.new_value == "TWO TABS") == 1
+    assert _wait(client, job_id)["status"] == "done"
+
+
+def test_dataset_sync_shares_lock_and_get_is_read_only(client, roles_job):
+    """審查：同意的工作，快速檢查同步回饋庫和一般修正同時寫，修正單不會遺失；GET /labels 不寫任何檔案；
+    還沒套用的改字（角色）也以 lbl- 修正單進回饋庫（附系統當時的值），套用後換成工作的修正單。"""
+    import threading
+
+    import mortise.api.app as appmod
+    from mortise.pipeline.runner import user_correction
+
+    samples = Path(appmod.JOBS.feedback_root) / "samples"
+    fb_path = next(samples.glob(f"{roles_job}__*.feedback.json"))
+    qs = client.get(f"/api/jobs/{roles_job}/label-queue?limit=20").json()["questions"]
+    stop = threading.Event()
+
+    def churn():
+        k = 0
+        while not stop.is_set():
+            q = qs[k % 3]
+            client.post(f"/api/jobs/{roles_job}/labels", json={"answers": [{"answer_id": _aid(), "question_id": q["id"], "answer": "right"}]})
+            client.post(f"/api/jobs/{roles_job}/labels/undo", json={})
+            k += 1
+
+    workers = [threading.Thread(target=churn) for _ in range(3)]
+    for w in workers:
+        w.start()
+    pid = qs[0]["element_id"]
+    cors = [user_correction(5, "font_family", f"Lock Font {i}", pid, 0, n=900 + i) for i in range(10)]
+    try:
+        for c in cors:
+            appmod.JOBS.record_corrections(roles_job, [c])
+    finally:
+        stop.set()
+        for w in workers:
+            w.join()
+    data = json.loads(fb_path.read_text(encoding="utf-8"))
+    assert {c.id for c in cors} <= {c.get("id") for c in data["corrections"]}
+    # GET /labels 只讀
+    mtime = fb_path.stat().st_mtime_ns
+    client.get(f"/api/jobs/{roles_job}/labels")
+    assert fb_path.stat().st_mtime_ns == mtime
+    # 還沒套用的改角色 → lbl- 修正單（附系統值）；套用後換成工作的修正單
+    q = qs[4]
+    other = next(r for r in q["choices"] if r != q["system_value"])
+    client.post(f"/api/jobs/{roles_job}/labels", json={"answers": [{"answer_id": _aid(), "question_id": q["id"], "answer": "wrong", "value": other}]})
+    lbl = [c for c in json.loads(fb_path.read_text(encoding="utf-8"))["corrections"] if str(c.get("id", "")).startswith("lbl-")]
+    assert len(lbl) == 1 and lbl[0]["new_value"] == other and lbl[0]["system_value"] == q["system_value"] and lbl[0]["system_confidence"] is not None
+    assert client.post(f"/api/jobs/{roles_job}/labels/apply").json()["applied"] == 1
+    assert _wait(client, roles_job)["status"] == "done"
+    after = json.loads(fb_path.read_text(encoding="utf-8"))["corrections"]
+    assert not [c for c in after if str(c.get("id", "")).startswith("lbl-")]
+    assert [c for c in after if c.get("new_value") == other and c.get("element_id") == q["element_id"]]
+
+
+def test_crop_rejects_huge_numbers_and_deleted_job_stays_deleted(client, scan, tmp_path):
+    """審查（低）：裁切範圍給 1e308 回 422（不是 500）；工作刪掉之後寫回答不會重新長出 labels/；沒有 job.json 的過期目錄會被清掉。"""
+    import mortise.api.app as appmod
+    from fastapi import HTTPException
+
+    from mortise.api import labeling as L
+
+    job_id, _ = scan
+    for qs in ("box=0,0,1e308,1e308", "box=0,0,1,1&focus=0,0,1e308,1e308", "box=-1e9,0,1,1"):
+        assert client.get(f"/api/jobs/{job_id}/pages/1/crop?{qs}").status_code == 422, qs
+    gone = tmp_path / "gone-job"
+    gone.mkdir()
+
+    class P:
+        dir = gone
+
+    with pytest.raises(HTTPException) as e:
+        L._write(P(), {"answers": []})
+    assert e.value.status_code == 404 and not (gone / "labels").exists()
+    stale = Path(appmod.JOBS.root) / "20200101-0123456789ab"
+    (stale / "labels").mkdir(parents=True)
+    (stale / "labels" / "labels.json").write_text("{}", encoding="utf-8")
+    os.utime(stale, (0, 0))
+    assert "20200101-0123456789ab" in appmod.JOBS.purge_expired() and not stale.exists()
