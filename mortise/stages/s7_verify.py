@@ -139,34 +139,63 @@ MAX_RENDER_PIXELS = 40_000_000  # 比對用渲染的整頁像素上限（與②�
 _SAME_DENSITY = 0.005  # 渲染密度與 render_dpi 相差不到這個比例就照 render_dpi 畫（工作影像寬度取整到像素造成的差，不是真的大小不同）
 
 
-def natural_dpi(spec: PageSpec | None, cfg: Config | None = None) -> Optional[float]:
-    """工作影像「原本」的像素密度（每英吋幾個像素），⑦的渲染解析度與 pt 容許差都以它為準（見 verify_dpi）。
-    從 PDF 畫出來的工作影像（原生、混合、掃描 PDF；PageSpec.quad_method 是 pdf_box）：②用 [page] working_dpi（150）畫。
-    影像檔（照片、截圖）：當成 [page] assumed_image_dpi（96），和②對沒有尺寸資訊的影像的假設相同。
+def anchor_width_pt(spec: PageSpec | None, cfg: Config | None = None) -> Optional[float]:
+    """⑦的「基準頁寬」（pt）：②自己推定的頁寬，不受使用者改尺寸影響。渲染解析度與 pt 容許差都照「頁面是這個寬度、
+    以 render_dpi 畫」換算（見 verify_dpi、tolerance_scale）：
+      - 沒改尺寸時，基準就是目前的頁寬：渲染 render_dpi、容許差 × 1，與尺度不變性的修改之前完全相同
+        （審查實測：以前改成「影像一律當 96 dpi」，300 dpi 的掃描在原尺寸就被換了一把尺，⑦ 0.788 → 0.758）。
+      - 使用者把頁面改大改小時，基準不變：畫出來的像素數、換成像素的容許差都和沒改時一樣，分數不跟著頁面大小跳。
+    依序找：
+      1. PageSpec.estimated_width_pt（②把自己推定的值記下來時；目前②還沒有這個欄位，已請②加）。
+      2. 頁寬不是使用者填的（page_width_pt 的來源不是 USER）：目前的頁寬就是②推定的。
+      3. 從 PDF 畫出來的頁面（quad_method 是 pdf_box）：PDF 頁框的寬（source_corners 是 PDF 的 pt），②推定的就是它。
+      4. 使用者改過尺寸的影像（照片、截圖，或上傳時就填了尺寸）：②推定的值沒有留下來，改用「工作影像當 assumed_image_dpi（96）」
+         的寬；但以 render_dpi 畫這個寬度的像素數不超過 [verify] anchor_max_pixels（大照片不會因此畫出幾千萬像素）。
+         這一項與頁面大小無關，所以使用者改尺寸時分數仍然不變；只是和「沒改尺寸」那一次的渲染密度可能不同。
     不知道工作影像怎麼來的（quad_method 空白，例如測試自己組的 PageSpec）時回傳 None：照舊以 pt 為準。"""
     method = getattr(spec, "quad_method", "") if spec is not None else ""
     if not method or not getattr(spec, "working_image_size", None):
         return None
-    pc = cfg.section("page") if cfg is not None else {}
-    if method == "pdf_box":
-        return float(pc.get("working_dpi", 150))
-    # ②自己推定的頁寬（不受使用者修正影響；PageSpec 有這個欄位時）：以它為準，影像在②推定的大小下就照 render_dpi 畫，
-    # 與修改前完全相同；使用者改尺寸時一樣跟著工作影像的像素走。沒有這個欄位時當成 assumed_image_dpi
-    # （截圖的像素密度不是 96 dpi、②又推定成標準尺寸時，原尺寸的渲染密度會和修改前不同，例如 1689 px 寬的截圖推定為 960 pt：131.9 dpi）。
     est = getattr(spec, "estimated_width_pt", None)
     if est:
-        return float(spec.working_image_size[0]) * 72.0 / float(est)
-    return float(pc.get("assumed_image_dpi", 96))
+        return float(est)
+    width = getattr(spec, "page_width_pt", None)
+    if width is not None and width.source != Provenance.USER and width.value > 0:
+        return float(width.value)
+    if method == "pdf_box" and len(spec.source_corners) >= 2:
+        a, b = spec.source_corners[0], spec.source_corners[1]
+        w = math.hypot(b.x - a.x, b.y - a.y)
+        if w > 0:
+            return w
+    pc = cfg.section("page") if cfg is not None else {}
+    vc = cfg.section("verify") if cfg is not None else {}
+    w = float(spec.working_image_size[0]) * 72.0 / float(pc.get("assumed_image_dpi", 96))
+    cap = float(vc.get("anchor_max_pixels", 4_000_000))
+    aspect = float(getattr(spec, "aspect_ratio", 0.0) or 0.0)
+    dpi = float(vc.get("render_dpi", 100))
+    if cap > 0 and aspect > 0:
+        w = min(w, 72.0 / dpi * math.sqrt(cap / aspect))
+    return w
+
+
+def natural_dpi(spec: PageSpec | None, cfg: Config | None = None) -> Optional[float]:
+    """工作影像在「基準頁寬」（anchor_width_pt）下的像素密度（每英吋幾個像素），⑦的渲染解析度與 pt 容許差都以它為準（見 verify_dpi）。
+    不知道工作影像怎麼來的時回傳 None。"""
+    anchor = anchor_width_pt(spec, cfg)
+    if anchor is None or anchor <= 0:
+        return None
+    return float(spec.working_image_size[0]) * 72.0 / anchor
 
 
 def verify_dpi(dpi: float, page, spec: PageSpec | None, cfg: Config | None = None) -> float:
-    """比對用的渲染解析度：讓「原始內容那一塊」畫出來的像素數 = 工作影像的像素數 × dpi ÷ natural_dpi，與頁面設成多大無關。
+    """比對用的渲染解析度：讓「原始內容那一塊」畫出來的像素數 = 「頁面是基準頁寬（anchor_width_pt）時以 dpi 畫」的像素數，
+    與頁面設成多大無關。
 
-    為什麼跟著工作影像的像素走，而不是固定的 dpi
-      照片量不出實際大小，②推斷的頁寬（或使用者改的尺寸）可能是真的兩倍或一半；同一張照片、同樣的內容，頁面設大一倍，
+    為什麼不用固定的 dpi
+      照片量不出實際大小，使用者改的尺寸可能是②推斷的兩倍或一半；同一張照片、同樣的內容，頁面設大一倍，
       固定 100 dpi 就畫出四倍的像素，逐行比對的字高（像素）跟著變，模糊、墨跡門檻、偏移的像素雜訊全都不同，分數忽高忽低
-      （修改前同一張 A4 照片只改頁寬：k 0.5 → 1.18，可編輯 PDF 0.375 → 0.709）。工作影像的像素才是這一頁實際有的資訊量。
-      原生 PDF 與沒有 dpi 標記的截圖在原本的大小下，算出來剛好就是 dpi（與修改前完全相同）。
+      （修改前同一張 A4 照片只改頁寬：k 0.5 → 1.18，可編輯 PDF 0.375 → 0.709）。
+      沒改尺寸時基準頁寬就是目前的頁寬，算出來剛好就是 dpi（與修改前完全相同，畫出來的像素數也和以前一樣）。
     有指定輸出尺寸時（placement）一樣：原始內容那一塊的像素數不隨縮放改變（取代以前「依縮放比例調整、限制在 4 倍以內」）。
     不知道工作影像怎麼來的（natural_dpi 是 None）時，照舊用 dpi（有 placement 時依縮放比例調整）。
     不論如何，整頁的像素數都不超過 MAX_RENDER_PIXELS：大型看板、海報的實際尺寸（或多打一個 0）
@@ -189,9 +218,9 @@ def verify_dpi(dpi: float, page, spec: PageSpec | None, cfg: Config | None = Non
 
 def tolerance_scale(dpi: float, page, spec: PageSpec | None, cfg: Config | None = None) -> float:
     """⑦以 pt 寫的容許差（位置誤差合格線等）要乘的倍數 = dpi ÷ verify_dpi(...)。
-    這些容許差量的是像素雜訊（量測誤差、字型微調），設定值是「以 render_dpi 畫原尺寸的頁面」時的 pt 數；
+    這些容許差量的是像素雜訊（量測誤差、字型微調），設定值是「以 render_dpi 畫基準頁寬的頁面」時的 pt 數；
     頁面設大一倍時，同樣的像素雜訊是兩倍的 pt，容許差也要跟著兩倍，判斷才與頁面設成多大無關。
-    原生 PDF 與沒有 dpi 標記的截圖在原本的大小下是 1（與修改前相同）。"""
+    沒改尺寸時是 1（與修改前相同）。"""
     d = verify_dpi(dpi, page, spec, cfg)
     return dpi / d if d > 0 else 1.0
 

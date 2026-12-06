@@ -143,12 +143,11 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
         doc_fonts["_page_px_w"] = spec.working_image_size[0]
         doc_fonts["_page_paper"] = spec.enhanced
         doc_fonts["_page_pt_w"] = spec.page_width_pt.value
-        # 工作影像在「原本的像素密度」下是幾 pt 寬（⑦的 s7_verify.natural_dpi：PDF 畫的是 150 dpi、影像檔當 96 dpi）：
-        # 頁面大小與它不同時，量不到的預設值（例如表格框線粗細）照比例縮放
-        from .s7_verify import natural_dpi  # 延後匯入：s7_verify 匯入的模組比較多
+        # 基準頁寬（⑦的 s7_verify.anchor_width_pt：②自己推定的頁寬，沒改尺寸時就是目前的頁寬）：
+        # 使用者把頁面改大改小時，量不到的預設值（例如表格框線粗細）照同一個比例縮放；沒改尺寸時不縮放
+        from .s7_verify import anchor_width_pt  # 延後匯入：s7_verify 匯入的模組比較多
 
-        nat = natural_dpi(spec, cfg)
-        doc_fonts["_page_ref_pt_w"] = float(spec.working_image_size[0]) * 72.0 / nat if nat else spec.page_width_pt.value
+        doc_fonts["_page_ref_pt_w"] = anchor_width_pt(spec, cfg) or spec.page_width_pt.value
         # ---------- s5.page_size ----------
         w = spec.page_width_pt.value
         h = w * spec.aspect_ratio
@@ -609,12 +608,13 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
     tol = 0.004
     seg = region.segments if region else []
     color = (region.line_color if region and region.line_color else None) or Color(r=0, g=0, b=0)
-    # 量不到框線粗細時用 0.5 pt，但這是「工作影像原本的像素密度下」的 0.5 pt（見 run 的 _page_ref_pt_w）：照片的頁面設大設小，
+    # 量不到框線粗細時用 0.5 pt，但這是「基準頁寬下」的 0.5 pt（見 run 的 _page_ref_pt_w）：使用者把頁面設大設小，
     # 框線要跟著字一起縮放；固定 0.5 pt 時頁面設大框線就相對變細，換回同一個比例後，輸出的樣子只因頁面大小就不同
     # （實測：A4 照片 SVG 頁寬 1 倍與 1.18 倍，換成同樣像素後表格區域差 1510 個像素；改成跟著縮放後差 46 個像素）。
-    # 原生 PDF 與 96 dpi 截圖在原本的大小下仍是 0.5 pt。
+    # 沒改尺寸時就是 0.5 pt。最細 table_border_min_pt（0.25 pt，Word 框線最細也是這麼多：sz 2）：太細的線印出來或在螢幕上幾乎看不見
+    # （審查實測：以前用「影像當 96 dpi」換算，300 dpi 的掃描在原尺寸就縮成 0.16 pt）。
     ref_w = float((doc_fonts or {}).get("_page_ref_pt_w", 0.0) or 0.0)
-    width_pt = (region.line_width * w) if region and region.line_width else (0.5 * w / ref_w if ref_w > 0 else 0.5)
+    width_pt = (region.line_width * w) if region and region.line_width else max(float(c.get("table_border_min_pt", 0.25)), 0.5 * w / ref_w if ref_w > 0 else 0.5)
     # 量測產線：整張表的字級、字型、粗細一起定案（表頭一組、內文一組）。
     # 同一張表的格子幾乎都用同一套字；只在單一段落裡投票，一格一格會各自量出不同的字級與字型（實測：翻拍課表第一欄的格子量出 11、13、15 pt 與五種字型）
     by_group: dict[bool, list[TextLine]] = {}
@@ -1232,7 +1232,10 @@ def _source_starts(lines: list[TextLine], joiners: list[str]) -> list[int]:
     return starts
 
 
-_SOURCE_BREAK_MAX_EM = 0.25  # 照原圖斷行加寬文字框時，最多加寬這麼多個字高（墨跡與前進寬度的差，行首行尾合計約 0.1 個字高）
+_SOURCE_BREAK_MAX_EM = 0.25  # 照原圖斷行加寬文字框時，最長一行最多比原框寬這麼多個字高（墨跡與前進寬度的差，行首行尾合計約 0.1 個字高）
+# 加寬時框寬放在 lo（最長一行）之後多少：範圍的一半，但最多這麼多個字高。範圍全開（下一個字差很多才會被拉上來，
+# 例如段落最後一行、或下一個字很長）時不必放到正中間，多留 0.1 個字高給目標軟體略寬的字就夠了
+_SOURCE_BREAK_PAD_EM = 0.1
 
 
 def _fit_source_breaks(paras: list[tuple[list[StyledRun], float, list[int]]], width: float) -> float | None:
@@ -1243,10 +1246,14 @@ def _fit_source_breaks(paras: list[tuple[list[StyledRun], float, list[int]]], wi
     碰巧蓋過去，但 1.5 pt 是絕對值，同一張圖頁面設大時餘裕相對變小就蓋不過（合成資料實測：截圖的「排版一」在 1 倍頁寬時
     PowerPoint 排得下，0.71 與 1.41 倍時「一」被擠到下一行，PowerPoint 的分數 0.995 → 0.80；可編輯 PDF 不加餘裕，三種頁寬都擠下去）。
     做法：各段原圖每行從第幾個字開始是已知的；用成品字型算出照原圖斷行的框寬範圍 [lo, hi)（exporters/wrap_window.window：
-    lo＝最長一行，hi＝下一個字被拉上來的寬度），框寬改成範圍的中間。只在下列條件都成立時才改：
+    lo＝最長一行，hi＝下一個字被拉上來的寬度），框寬改成 lo ＋ min(範圍的一半, _SOURCE_BREAK_PAD_EM 個字高)。
+    只在下列條件都成立時才改：
       (a) 原框寬排出來至少有一段和原圖斷行不同，而且原框寬比 lo 窄（只加寬、不縮窄：左右對齊的段縮窄會改變每行的寬）；
       (b) 範圍至少有 lo 的 _BREAK_MARGIN 那麼寬（太窄的話輸出器的字寬差一點就會換行，加寬也沒有用）；
-      (c) 加寬的量不超過最大字級的 _SOURCE_BREAK_MAX_EM 倍（差更多表示字級量錯，不靠加寬遮掩）。
+      (c) 最長一行比原框寬多不到最大字級的 _SOURCE_BREAK_MAX_EM 倍（差更多表示字級量錯，不靠加寬遮掩）。
+    (c) 以前看的是「加寬後的框寬 − 原框寬」，框寬又放在範圍正中間：範圍全開（hi＝lo＋0.5 個字高）時中間點一定比原框寬多
+    0.25 個字高以上，所以「只差 0.07～0.23 pt」的框永遠不加寬，原生 PDF 的斷行反而錯了（合成資料：two_column_notes.pdf
+    原尺寸 Word 可重排 0.925 → 0.486）。現在 (c) 看 lo，加寬後的位置另用 _SOURCE_BREAK_PAD_EM 限制。
     用的都是比例，與頁面大小無關。"""
     from ..exporters.wrap_window import window
 
@@ -1260,10 +1267,9 @@ def _fit_source_breaks(paras: list[tuple[list[StyledRun], float, list[int]]], wi
     if got is None:
         return None
     lo, hi = got
-    need = (lo + hi) / 2
-    if lo <= width or hi - lo < _BREAK_MARGIN * lo or need - width > _SOURCE_BREAK_MAX_EM * size:
+    if lo <= width or hi - lo < _BREAK_MARGIN * lo or lo - width > _SOURCE_BREAK_MAX_EM * size:
         return None
-    return need
+    return lo + min((hi - lo) / 2, _SOURCE_BREAK_PAD_EM * size)
 
 
 def _keep_breaks(runs: list[StyledRun], unsnapped, width: float, indent: float, slack: float) -> list[StyledRun]:

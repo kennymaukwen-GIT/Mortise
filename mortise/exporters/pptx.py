@@ -367,7 +367,13 @@ def _break_safe_box(tb: StyledTextBox, slack: float, degradations: list[Degradat
         if not sp.runs:
             continue
         starts = wrap_starts(sp.runs, ref, sp.first_line_indent_pt)
-        longest = longest_line(sp.runs, starts, sp.first_line_indent_pt) if starts is not None else None
+        if starts is not None and len(starts) != max(1, sp.source_line_count):
+            # 在原圖框寬排出來的行數就和原圖不同（⑤沒能照原圖斷行加寬）：改看目前的框寬；也不同就不動，
+            # 那是錯的斷行的範圍，縮進去會把錯的斷行鎖死（同 docx_fixed._break_safe_width）
+            starts = wrap_starts(sp.runs, tb.box.w + EPS_PT, sp.first_line_indent_pt)
+        if starts is None or len(starts) != max(1, sp.source_line_count):
+            continue
+        longest = longest_line(sp.runs, starts, sp.first_line_indent_pt)
         if longest is None:
             continue
         span = tb.box.w - longest + max(float(r.size_pt.value) for r in sp.runs)

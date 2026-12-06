@@ -1965,11 +1965,12 @@ def fit_source_lines(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str,
     找不到字型、或緊縮到上限仍多一行，就照原樣回傳（行數照實回報，呼叫端記錄）。"""
     runs = []
     for k, r in enumerate(sp.runs):
-        fam = ctx.font_name(r.font, context_latin=latin, record=False) if not r.font.east_asian else (r.font.verification_family or r.font.family.value)
-        adv = _char_advances(r.text, fam, r.size_pt.value * ctx.scale, r.bold)
+        # 字寬照寫入的數字算（半點字級＋半點補償的字距，同 written_chars）：四捨五入的差一行累積起來可以到 1 pt 以上
+        one = sp.model_copy(update={"runs": [r]})
+        adv = written_chars(one, ctx, latin)
         if adv is None:
             return spacing, 0, 0
-        runs.append((r, adv, spacing[k] if k < len(spacing) else 0))
+        runs.append((r, [a for _, a in adv], spacing[k] if k < len(spacing) else 0))
     target = max(1, sp.source_line_count)
     avail = width_pt - margin_pt
     first = sp.first_line_indent_pt * ctx.scale
@@ -1994,19 +1995,48 @@ def fit_source_lines(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str,
     return spacing, before, count(limit)
 
 
-def break_interval(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str, spacing: Optional[list[int]] = None) -> Optional[tuple[float, float]]:
-    """這段用寫入的字型（中日韓文字用驗證字型，同 fit_source_lines）在 width_pt（已乘 ctx.scale）裡照 wrapped_line_count 的規則斷行，
-    回傳（lo, hi）：lo＝最長一行的寬（行尾空白不算，首行縮排、懸掛縮排算進去）；hi＝自動換行的各行裡，
-    「這一行＋空白＋下一個字」最窄的寬（沒有自動換行時是無限大）。換行寬度在 lo 以上、hi 以下，斷行位置都和 width_pt 時一樣。
-    spacing 是每個文字段的字距（twip）。量不到字型回傳 None。"""
+def written_chars(sp: StyledParagraph, ctx: Ctx, latin: str, spacing: Optional[list[int]] = None) -> Optional[list[tuple[str, float]]]:
+    """這段寫進 Word 之後每個字的前進寬度（pt，已乘 ctx.scale，含字距）：字級是寫入的半點（half_pt）、字距是寫入的整數 twip
+    （spacing 的緊縮字距 ＋ half_point_spacing 的半點補償，與 build_paragraph 寫的一樣）。中日韓文字用驗證字型量（同 fit_source_lines）。
+    為什麼要照寫入的數字算：半點字級與整數 twip 字距各有最多 0.25 pt、0.025 pt／字的四捨五入誤差，一行幾十個字累積起來可以到 1 pt 以上，
+    剛好跨過換行的門檻（合成資料：筆記照片一行行尾的「so」在原尺寸被擠到下一行，0.8 倍時沒有；用沒取整的字級算的範圍看不出來）。
+    量不到字型回傳 None。"""
     chars: list[tuple[str, float]] = []
     for k, r in enumerate(sp.runs):
-        fam = (r.font.verification_family or r.font.family.value) if r.font.east_asian else ctx.font_name(r.font, context_latin=latin, record=False)
-        adv = _char_advances(r.text, fam, r.size_pt.value * ctx.scale, r.bold)
+        written = ctx.font_name(r.font, context_latin=latin, record=False)
+        fam = (r.font.verification_family or r.font.family.value) if r.font.east_asian else written
+        exact = r.size_pt.value * ctx.scale
+        q = half_pt(exact)
+        adv = _char_advances(r.text, fam, q / 2, r.bold)
         if adv is None:
             return None
-        tw = (spacing[k] if spacing and k < len(spacing) else 0) / 20.0
-        chars.extend((ch, a + tw) for ch, a in zip(r.text, adv))
+        tw = spacing[k] if spacing and k < len(spacing) else 0
+        if abs(exact * 2 - q) > 0.02:  # 同 build_paragraph：字級被取整到半點時，用字距補回寬度差
+            fmt = RunFmt(ascii=(latin or written) if r.font.east_asian else written, east_asia=written, size_half=q, bold=r.bold, italic=r.italic, color="000000")
+            tw += half_point_spacing(r.text, fmt, r.font.east_asian, exact)
+        chars.extend((ch, a + tw / 20.0) for ch, a in zip(r.text, adv))
+    return chars
+
+
+@dataclass(frozen=True)
+class BreakInterval:
+    """break_interval 的結果：lo、hi 見 break_interval；lines 是在 width_pt 斷出來的行數（含強制換行）。"""
+    lo: float
+    hi: float
+    lines: int
+
+    def __iter__(self):  # 舊的呼叫端寫 lo, hi = break_interval(...)
+        return iter((self.lo, self.hi))
+
+
+def break_interval(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str, spacing: Optional[list[int]] = None) -> Optional[BreakInterval]:
+    """這段寫進 Word 之後（字寬見 written_chars）在 width_pt（已乘 ctx.scale）裡照 wrapped_line_count 的規則斷行，
+    回傳 BreakInterval（lo, hi, lines）：lo＝最長一行的寬（行尾空白不算，首行縮排、懸掛縮排算進去）；hi＝自動換行的各行裡，
+    「這一行＋空白＋下一個字」最窄的寬（沒有自動換行時是無限大）；lines＝斷出來的行數。
+    換行寬度在 lo 以上、hi 以下，斷行位置都和 width_pt 時一樣。spacing 是每個文字段的字距（twip）。量不到字型回傳 None。"""
+    chars = written_chars(sp, ctx, latin, spacing)
+    if chars is None:
+        return None
     tokens: list[tuple[str, float]] = []
     word = 0.0
     for ch, w in chars:
@@ -2021,20 +2051,20 @@ def break_interval(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str, s
         tokens.append(("w", word))
     first = sp.first_line_indent_pt * ctx.scale
     off_first, off_rest = max(0.0, first), max(0.0, -first)
-    lo, hi, x, pend, off = 0.0, float("inf"), 0.0, 0.0, off_first
+    lo, hi, x, pend, off, lines = 0.0, float("inf"), 0.0, 0.0, off_first, 1
     for kind, w in tokens:
         if kind == "n":
-            lo, x, pend, off = max(lo, x + off), 0.0, 0.0, off_rest
+            lo, x, pend, off, lines = max(lo, x + off), 0.0, 0.0, off_rest, lines + 1
         elif kind == "s":
             if x > 0:
                 pend += w
         else:
             if x > 0 and x + pend + w > width_pt - off:
                 lo, hi = max(lo, x + off), min(hi, x + pend + w + off)
-                x, off = 0.0, off_rest
+                x, off, lines = 0.0, off_rest, lines + 1
             x = w if x == 0 else x + pend + w
             pend = 0.0
-    return max(lo, x + off), hi
+    return BreakInterval(max(lo, x + off), hi, lines)
 
 
 # ---------- 字型量度（基線補償、估計行高用） ----------

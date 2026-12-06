@@ -293,24 +293,40 @@ def _break_safe_width(item, paras, spacing, lefts: list[float], ww: float, ctx: 
     同一個框裡有好幾段時，各段的範圍不一樣，共同的範圍可能很窄（實測：截圖投影片兩段內文，共同範圍只有字寬的 0.5%，
     頁寬 0.71 倍時每邊只剩 0.77 pt，LibreOffice 的字寬和這裡量的差一點就把下一段的「English」拉上一行）。
     所以框寬定案後，靠左的段落如果框寬超過它自己範圍的中點，就用段落右縮排把它的可用寬度改成自己的中點：每一段都留到最多餘裕。
+
+    以原圖的斷行為準（行數）：每一段先看在原圖框寬排出來的行數；和原圖不同時（⑤沒能照原圖斷行加寬，例如原圖的斷行不是
+    貪婪斷行排得出來的、或寫入的字型比較寬），改看目前的框寬（⑤的框寬＋多留的寬度，緊縮字距之後）；兩個都和原圖不同時，
+    那是「錯的斷行」的範圍，縮進去等於把錯的斷行鎖死（合成資料：two_column_notes.pdf 原尺寸 Word 版面固定 0.941 → 0.920），
+    這種段落不參與，而且框寬不再整個縮窄（它在目前框寬的斷行不能被改壞），其他段落改用各自的右縮排。
+    以前同一個框裡只要有一段在原圖框寬排錯，整個框還是照其他段縮窄，把這一段原本剛好排得下的行擠斷，下面每一行都往下移
+    （合成資料：筆記照片 0.8 倍時「so」被擠到下一行，14 行換行與原圖不同，Word 版面固定 0.718 → 0.527）。
+    模擬用的是寫進檔案的數字（半點字級、整數 twip 字距，見 docx_common.written_chars），四捨五入後剛好跨過換行門檻的情況才算得出來。
     回傳（框寬, 各段的右縮排 pt）。"""
     m = params["wrap_margin_pt"]
     ref = item.box.w * ctx.scale - params.get("box_slack_pt", 0.0) * ctx.scale + 0.05  # 0.05：同 ai_pdf 的 wrap_epsilon_pt
     none = [0.0] * len(paras)
     per: list = []
+    frozen = False  # 有段落兩個寬度都和原圖行數不同：框寬不整個縮窄
     for sp, sv, lf in zip(paras, spacing, lefts):
         if not sp.runs:
             per.append(None)
             continue
+        target = max(1, sp.source_line_count)
         got = break_interval(sp, ref - lf, ctx, latin, sv)
         if got is None:
             return ww, none
-        per.append((got[0] + lf + m, got[1] + lf + m))
+        if got.lines != target:
+            got = break_interval(sp, ww - lf - m, ctx, latin, sv)  # 目前的框寬（Word 換行時再扣 m）
+            if got is None or got.lines != target:
+                per.append(None)
+                frozen = True
+                continue
+        per.append((got.lo + lf + m, got.hi + lf + m))
     valid = [x for x in per if x is not None]
     if not valid:
         return ww, none
     lo_all, hi_all = max(a for a, _ in valid), min(b for _, b in valid)
-    if lo_all < hi_all:
+    if lo_all < hi_all and not frozen:
         mid = (lo_all + hi_all) / 2
         if ww > mid + 0.01:
             ctx.degrade(item.id, "框寬", f"下一個字只差 {hi_all - ww:.2f} pt 就會被拉上一行：框寬從 {ww:.2f} 改成 {mid:.2f} pt（放不下與被拉上來兩邊各留 {(hi_all - lo_all) / 2:.2f} pt）", False)
@@ -318,7 +334,7 @@ def _break_safe_width(item, paras, spacing, lefts: list[float], ww: float, ctx: 
     rights = []
     for sp, x in zip(paras, per):
         r = 0.0
-        if x is not None and sp.align == Align.LEFT and len(valid) > 1:
+        if x is not None and sp.align == Align.LEFT and (len(valid) > 1 or frozen) and x[1] - x[0] > 0.1:
             own = (x[0] + x[1]) / 2
             if ww > own + 0.05:
                 r = ww - own

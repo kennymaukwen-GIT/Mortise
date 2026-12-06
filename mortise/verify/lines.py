@@ -98,7 +98,7 @@ DEFAULTS: dict[str, Any] = {
     "line_mass_min": 0.4,  # 一段算「找到」時，渲染結果的墨跡量至少是原圖的多少倍（太少是殘影或被蓋住）
     "line_overlap_mass": 1.4,  # 疊字：一段字的中段墨跡至少是原圖的此倍數，就算有東西疊上來
     "line_overlap_mass_strong": 1.6,  # 疊字：有一段的中段墨跡到這個倍數，不論佔全行多少都算疊在一起
-    "line_overlap_extra_min": 0.3,  # 疊字（一到三個字的短行）：還要有這麼多墨跡（原圖墨跡的倍數）落在原圖字形外面
+    "line_overlap_extra_min": 0.05,  # 疊字（一到三個字的短行）：還要有這麼多墨跡（原圖墨跡的倍數）落在原圖字形外面
     "line_color_angle": 20.0,  # 字的顏色：兩邊「字的顏色 − 底色」方向的夾角超過此值（度）就算顏色不同
     "line_conserve_min": 0.6,  # 沒有文字層時：找不到的行所在的範圍裡墨跡至少是原圖的此倍數，就改記成「字還在、位置不對」
     "line_crowded_share": 0.25,  # 疊字：這樣的段佔全行墨跡至少此比例，這一行就算和別的東西疊在一起
@@ -903,6 +903,8 @@ def _summarize(results: list[LineResult], scale_pt: float, p: dict, where: str, 
         other = by_id.get(r.overlap_with) if r.overlap_with else None
         text_other = by_id.get(r.text_overlap_with) if r.text_overlap_with else None
         img_ok = r.found >= found_min
+        short = len(_norm_text(r.text)) < 4  # 一到三個字的短行（頁碼之類）
+        text_hit = has_text and r.text_extra >= 0.5  # 文字層：原位置上讀到這一行以外的字
         cover = r.text_cover if (has_text and r.horizontal and r.text_cover is not None) else None
         near = f"「{_clip(r.near_text or '', 16)}」"
         moved = ""
@@ -964,13 +966,15 @@ def _summarize(results: list[LineResult], scale_pt: float, p: dict, where: str, 
         if img_ok:
             if other is not None:
                 cands.append((_OVERLAP_SEVERITY, "overlap", Severity.ERROR, "line_overlap", f"{prefix}這一行和「{_clip(other.text)}」疊在一起：{quote}。"))
-            elif ((r.crowded >= p["line_crowded_share"] and len(_norm_text(r.text)) >= 4)
-                  or any(c.crowded and c.core_mass >= p["line_overlap_mass_strong"]
-                         and (len(_norm_text(r.text)) >= 4 or c.extra >= p["line_overlap_extra_min"]) for c in r.chunks)):
+            elif ((r.crowded >= p["line_crowded_share"] and not short)
+                  or any(c.crowded and ((c.core_mass >= p["line_overlap_mass_strong"] and (not short or c.extra >= p["line_overlap_extra_min"]))
+                                        or (short and text_hit)) for c in r.chunks)):
                 # 只有一到三個字的行（頁碼之類）：換了字型、字重，中段墨跡就差很多，要到 line_overlap_mass_strong 才算疊字；
                 # 而且多出來的墨跡要落在原圖的字形外面（c.extra）。同一個字只是畫得比較粗、比較深，多的墨跡都在原本的筆畫上；
-                # 別的行疊上來，墨跡會落在原本沒有筆畫的地方。實測：96 dpi 截圖上 12 pt 的頁碼「1」，成品畫得正確時
-                # 中段墨跡是原圖的 1.43～1.62 倍（剛好跨過 1.6，頁面大小一改就時有時無），筆畫外的墨跡只有 0.002～0.003 倍。
+                # 別的字疊上來，墨跡會落在原本沒有筆畫的地方。實測：96 dpi 截圖上 12 pt 的頁碼「1」，成品畫得正確時
+                # 中段墨跡是原圖的 1.43～1.62 倍（剛好跨過 1.6，頁面大小一改就時有時無），筆畫外的墨跡只有 0.000～0.003 倍；
+                # 頁碼「1」上疊一個「7」或「4」、或同一個「1」畫兩次時是 0.069～0.235 倍（合成資料，deck.pdf）。
+                # 讀得回文字時，同一個位置讀到這一行以外的字（text_extra ≥ 0.5）而且中段墨跡變多，也算疊字：不靠墨跡門檻。
                 worst_mass = max(c.core_mass for c in r.chunks if c.crowded)
                 cands.append((_OVERLAP_SEVERITY, "overlap", Severity.ERROR, "line_overlap",
                               f"{prefix}這一行上面多畫了原圖沒有的字（有一段字的中段墨跡是原圖的 {worst_mass:.1f} 倍），多半是別的行疊了上來：{quote}。"))

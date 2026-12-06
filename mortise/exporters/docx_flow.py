@@ -1054,11 +1054,17 @@ class _FlowLayout:
         為什麼：右縮排原本是「格子寬 − 框寬 − 0.3 個字」，下一個字只差一點點就放得進這一行時，換不換行取決於 Word 半點字級、
         twip 的四捨五入，同一張照片換個頁面大小結果就跳（實測：投影片照片 Word 可重排的逐行分數 0.89 ↔ 0.62）。"""
         ref = (it.x1 - it.x0) - self.params.get("box_slack_pt", 0.0) * self.s + 0.05
-        got = break_interval(sp, ref, self.ctx, latin)
-        if got is None:
-            return None
-        lo, hi = got
         m = self.params["wrap_margin_pt"]
+        target = max(1, sp.source_line_count)
+        got = break_interval(sp, ref, self.ctx, latin)
+        if got is not None and got.lines != target:
+            # 在原圖框寬排出來的行數就和原圖不同（⑤沒能照原圖斷行加寬、或寫入的字型比較寬）：改看目前的可用寬度（Word 換行時再扣 m）；
+            # 也不同就不改：那是錯的斷行的範圍，縮進去會把錯的斷行鎖死（合成資料：two_column_notes.pdf 原尺寸 Word 可重排 14 行換行錯，
+            # 0.925 → 0.486）
+            got = break_interval(sp, room - rp - m, self.ctx, latin)
+        if got is None or got.lines != target:
+            return None
+        lo, hi = got.lo, got.hi
         if hi == float("inf") or lo >= hi:
             return None
         mid = (lo + hi) / 2 + m
