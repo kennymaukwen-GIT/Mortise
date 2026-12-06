@@ -398,7 +398,7 @@ def evaluate_sample(sample: Sample, out_dir: Path, cfg: Optional[Config] = None,
                    "input_types": [r.input_type.value.value for r in run.doc.pages]})
     # ---- (a) 主評測
     acc = M.Accumulator()
-    e2e_scale = 1.0  # 預測頁面 pt → 答案頁面 pt（見 metrics.compare_end_to_end）；答案沒有給頁寬時不換算
+    e2e_scale: dict[int, float] = {}  # 各頁：預測頁面 pt → 答案頁面 pt（見 metrics.compare_end_to_end）；答案沒有給頁寬的頁不換算
     _rasterized(run, acc, mp)
     try:
         rating = _feedback_rating(sample)
@@ -421,8 +421,8 @@ def evaluate_sample(sample: Sample, out_dir: Path, cfg: Optional[Config] = None,
                 pw = tp.page_width_pt or spec.page_width_pt.value / max(M.local_scale(h, c.x, c.y), 1e-12)
                 if not tp.page_width_pt:
                     truth_note = "標準答案沒有給 page_width_pt：pt 換算用系統推定的頁寬，pt 類指標僅供參考。"
-                elif tp.page_index == 0 and spec.page_width_pt.value > 0:
-                    e2e_scale = tp.page_width_pt / spec.page_width_pt.value
+                elif spec.page_width_pt.value > 0:  # 每一頁各自換算：多頁照片各頁推定的大小可能不同
+                    e2e_scale[tp.page_index] = tp.page_width_pt / spec.page_width_pt.value
                 M.evaluate_page(pred, tp.elements, pw, page_layout(run, tp.page_index), None, tp.groups, tp.order, mp, acc, tp.box_count, tp.has_baseline)
         except Exception as e:  # noqa: BLE001
             result["errors"].append(_err("truth", e))

@@ -234,6 +234,22 @@ class Block:
     wrap: bool = True
 
 
+def _extent(b) -> tuple[float, float, float, float]:
+    """框在頁面上實際佔的範圍（x0, y0, x1, y1）：有旋轉時是繞中心旋轉後的外接矩形（同 PPTX、Word 的旋轉約定）。
+    推算頁邊界用：以前直接用沒旋轉的框，直排的旋轉框（合成資料：poster.pdf 右側轉 90 度的一行小字）算出來超出紙邊，
+    右邊界被壓到下限，頁尾跟著移位（Word 可重排 0.659 → 0.645）。"""
+    rot = float(getattr(b, "rotation", 0.0) or 0.0)
+    if abs(rot) <= 0.05:
+        return b.x, b.y, b.x + b.w, b.y + b.h
+    import math
+
+    th = math.radians(rot)
+    c, sn = abs(math.cos(th)), abs(math.sin(th))
+    hx, hy = (b.w * c + b.h * sn) / 2, (b.w * sn + b.h * c) / 2
+    cx, cy = b.x + b.w / 2, b.y + b.h / 2
+    return cx - hx, cy - hy, cx + hx, cy + hy
+
+
 def _main_paras(tb) -> list[StyledParagraph]:
     return [p for p in tb.paragraphs if p.role not in HF_ROLES]
 
@@ -1445,10 +1461,11 @@ def export(doc: StyledDoc, basename: str, cfg: Config, store: Store) -> OutputFi
     for page in same:  # 只用和第一頁同尺寸的頁推算邊界
         boxes = [t.box for t in page.text_boxes if _main_paras(t)] + [i.box for i in page.images] + [t.box for t in page.tables]
         for b in boxes:
-            xs0.append(b.x * s)
-            xs1.append((b.x + b.w) * s)
-            ys0.append(b.y * s)
-            ys1.append((b.y + b.h) * s)
+            x0, y0, x1, y1 = _extent(b)
+            xs0.append(x0 * s)
+            xs1.append(x1 * s)
+            ys0.append(y0 * s)
+            ys1.append(y1 * s)
         if params["side_by_side_tables"]:  # 第一行排出來的上緣可能比框高（見 _text_extent）：上邊界要留到那裡，第一行的基線才在原位
             ys0 += [_box_top(t, page.page_index, ctx, s) for t in page.text_boxes if _main_paras(t)]
 

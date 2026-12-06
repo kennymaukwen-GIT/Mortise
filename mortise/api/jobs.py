@@ -175,6 +175,15 @@ class JobPipeline(Pipeline):
                 with _RECOGNIZE_LOCK:
                     return compute()
 
+        if stage in (3, 4) and page is not None:
+            # 使用者修正過的元素在②重跑後換了位置、編號跟著變：依原圖上的位置與字對回原來的編號再套用修正（api/labeling.py「重新對位」）
+            raw = fn
+
+            def fn():
+                from .labeling import reanchor_artifact
+
+                return reanchor_artifact(self, stage, page, raw())
+
         extra = self._extra_formats() if stage == 7 else []
         if not extra:
             return super()._cached(stage, name, cls, key, fn, page)
@@ -303,6 +312,7 @@ class JobManager:
         # 正在跑的工作又要求再跑一次（加格式、送修正）：記下來，這一次跑完立刻接著跑（值：是否只跑⑥⑦；只要有一次要整份重跑就整份）
         self.waiting: dict[str, bool] = {}
         self.deleting: set[str] = set()  # 已要求刪除、但流水線還在跑的工作：對外當作已經不存在，停下來後立刻刪掉檔案
+        self._dataset_locks: dict[str, threading.Lock] = {}  # 每份工作一把：讀改寫回饋資料庫的 .feedback.json（update_dataset）
 
     # ---------- 建立與查詢 ----------
     def create(self, upload: Path, filename: str, intent: Intent, allow_training: bool = False) -> str:
@@ -395,6 +405,10 @@ class JobManager:
     def add_corrections(self, job_id: str, corrections: list[Correction]) -> None:
         pipe = self.pipeline(job_id)
         self.record_corrections(job_id, corrections)  # 先記下系統當時的值，再重跑
+        if job_id not in self.running:  # 修正指到的元素記下原圖上的位置（②重跑後還找得到；處理中時產物可能新舊混在一起，不記）
+            from .labeling import capture_anchors
+
+            capture_anchors(pipe, corrections)
         pipe.add_corrections(corrections)
         self.submit(job_id)
 
@@ -533,29 +547,44 @@ class JobManager:
     def _to_dataset(self, job_id: str, entry: dict[str, Any]) -> Optional[Path]:
         """回饋資料庫：<回饋根目錄>/samples/ 下放樣本檔與同名的 .feedback.json（mortise.feedback/1 格式），
         可以直接拿來跑 python -m mortise.eval run、annotations、calibrate、tune。只收使用者同意的工作。"""
+        def merge(data: dict[str, Any]) -> dict[str, Any]:
+            for key in ("comments", "page_ratings", "corrections", "confirmations", "issues"):
+                data.setdefault(key, [])
+                if key == "page_ratings" and entry.get(key):  # 同一頁重新評分：以最新一次為準
+                    pages = {r.get("page_index") for r in entry[key]}
+                    data[key] = [r for r in data[key] if r.get("page_index") not in pages]
+                data[key] += entry.get(key, [])
+            if not data["issues"]:
+                data.pop("issues")
+            return data
+
+        return self.update_dataset(job_id, merge)
+
+    def update_dataset(self, job_id: str, fn: Any) -> Optional[Path]:
+        """同意的工作：在這份工作的鎖裡讀、改、寫回饋資料庫的 .feedback.json（fn 拿到目前的內容，回傳要寫回的內容）。
+        _to_dataset（評分、修正）與快速檢查的同步（api/labeling.py 的 _sync_dataset）都走這裡：兩邊同時寫不會蓋掉對方
+        （審查 2026-12-06：沒有共用鎖時，11 張修正單有 1 張沒進回饋庫）。沒同意或沒有回饋資料庫時回 None。"""
         pipe = self.pipeline(job_id)
         if not pipe.state.get("allow_training") or self.feedback_root is None:
             return None
-        samples = self.feedback_root / "samples"
-        samples.mkdir(parents=True, exist_ok=True)
-        name = f"{job_id}__{pipe.state.get('filename', 'upload')}"
-        sample = samples / name
-        if not sample.exists():
-            shutil.copyfile(pipe.dir / pipe.state["source"], sample)
-        fb_path = samples / (Path(name).stem + ".feedback.json")
-        data: dict[str, Any] = {"schema": "mortise.feedback/1", "sample": name, "author": "user", "comments": [], "page_ratings": [], "corrections": [], "confirmations": []}
-        if fb_path.exists():
-            data.update(json.loads(fb_path.read_text(encoding="utf-8")))
-        for key in ("comments", "page_ratings", "corrections", "confirmations", "issues"):
-            data.setdefault(key, [])
-            if key == "page_ratings" and entry.get(key):  # 同一頁重新評分：以最新一次為準
-                pages = {r.get("page_index") for r in entry[key]}
-                data[key] = [r for r in data[key] if r.get("page_index") not in pages]
-            data[key] += entry.get(key, [])
-        if not data["issues"]:
-            data.pop("issues")
-        data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        fb_path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        with self.lock:
+            lock = self._dataset_locks.setdefault(job_id, threading.Lock())
+        with lock:
+            samples = self.feedback_root / "samples"
+            samples.mkdir(parents=True, exist_ok=True)
+            name = f"{job_id}__{pipe.state.get('filename', 'upload')}"
+            sample = samples / name
+            if not sample.exists():
+                shutil.copyfile(pipe.dir / pipe.state["source"], sample)
+            fb_path = samples / (Path(name).stem + ".feedback.json")
+            data: dict[str, Any] = {"schema": "mortise.feedback/1", "sample": name, "author": "user", "comments": [], "page_ratings": [], "corrections": [], "confirmations": []}
+            if fb_path.exists():
+                data.update(json.loads(fb_path.read_text(encoding="utf-8")))
+            data = fn(data)
+            data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            from ..pipeline.store import atomic_write_text
+
+            atomic_write_text(fb_path, json.dumps(data, ensure_ascii=False, indent=1))
         return fb_path
 
     # ---------- 刪除與保留期限 ----------
@@ -584,7 +613,17 @@ class JobManager:
             if self.feedback_root is not None and d.resolve() == self.feedback_root.resolve():
                 continue  # 回饋資料庫是使用者同意保存的資料，不跟著工作過期
             state = d / "job.json"
-            if not state.exists() or d.name in self.running:
+            if d.name in self.running:
+                continue
+            if not state.exists():
+                # 沒有 job.json 的工作目錄（例如刪除工作的同時有回答寫進來，留下 labels/）：超過保留期限也一起刪
+                try:
+                    stale = d.is_dir() and _safe_id(d.name) and now - d.stat().st_mtime > self.retention_s
+                except OSError:
+                    stale = False
+                if stale:
+                    shutil.rmtree(d, ignore_errors=True)
+                    removed.append(d.name)
                 continue
             try:
                 created = json.loads(state.read_text(encoding="utf-8")).get("created_at") or state.stat().st_mtime

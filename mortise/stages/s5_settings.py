@@ -156,6 +156,10 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
                 if abs(w - sw) <= c["page_snap_tolerance_pt"] and abs(h - sh) <= c["page_snap_tolerance_pt"]:
                     w, h = float(sw), float(sh)
                     break
+        # 字級吸附的尺度（見 _snap_size）：使用者把頁面設成基準頁寬的幾倍；沒改尺寸時是 1，吸附方式跟以前完全一樣
+        ref = float(doc_fonts["_page_ref_pt_w"] or 0.0)
+        f = spec.page_width_pt.value / ref if ref > 0 else 1.0
+        doc_fonts["_snap_scale"] = 1.0 if abs(f - 1.0) < 1e-3 else f
         lines = {t.id: t for t in el.texts}
         pars = {p.id: p for p in pl.paragraphs}
         text_boxes: list[StyledTextBox] = []
@@ -614,7 +618,7 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
     # 沒改尺寸時就是 0.5 pt。最細 table_border_min_pt（0.25 pt，Word 框線最細也是這麼多：sz 2）：太細的線印出來或在螢幕上幾乎看不見
     # （審查實測：以前用「影像當 96 dpi」換算，300 dpi 的掃描在原尺寸就縮成 0.16 pt）。
     ref_w = float((doc_fonts or {}).get("_page_ref_pt_w", 0.0) or 0.0)
-    width_pt = (region.line_width * w) if region and region.line_width else max(float(c.get("table_border_min_pt", 0.25)), 0.5 * w / ref_w if ref_w > 0 else 0.5)
+    width_pt = (region.line_width * w) if region and region.line_width else _default_border_pt(w, ref_w, c)
     # 量測產線：整張表的字級、字型、粗細一起定案（表頭一組、內文一組）。
     # 同一張表的格子幾乎都用同一套字；只在單一段落裡投票，一格一格會各自量出不同的字級與字型（實測：翻拍課表第一欄的格子量出 11、13、15 pt 與五種字型）
     by_group: dict[bool, list[TextLine]] = {}
@@ -958,9 +962,18 @@ def _covered_edge(segments, vertical: bool, at: float, lo: float, hi: float, tol
 # ---------- s5.font_size、s5.font ----------
 
 
-def _snap_size(pt: float, c: dict, source: Measured, step: str, error_pt: float = 0.0) -> Measured:
+def _snap_size(pt: float, c: dict, source: Measured, step: str, error_pt: float = 0.0, scale: float = 1.0) -> Measured:
     """字級吸附。精確擷取的值只容許極小的差距（37.2 pt 保留原值）；量測值的容差隨量測誤差放大
-    （量不準的 18.06 ± 0.26 pt 吸到 18 pt）。先試整數，再試半點；都不符就不吸附。"""
+    （量不準的 18.06 ± 0.26 pt 吸到 18 pt）。先試整數，再試半點；都不符就不吸附。
+    scale：使用者把頁面改成基準頁寬（②推定的頁寬）的幾倍（見 run 的 _snap_scale）。不是 1 時在「基準頁寬」的尺度吸附再乘回來：
+    格點（整數、半點）是原本那份文件的字級，頁面整個放大縮小時字級跟著等比例，不該在新的尺度重新吸附
+    （審查實測：原生 PDF 的 8.5 pt 放大 1.3 倍是 11.05，以前被 0.06 pt 的容差吸到 11 pt，換回來變成 8.46 pt）。"""
+    if scale != 1.0 and scale > 0:
+        base = _snap_size(pt / scale, c, source, step, error_pt / scale)
+        if base.source not in (Provenance.SNAPPED, Provenance.EXACT) or abs(base.value - pt / scale) < 1e-9:
+            return measured(round(pt, 3), source.confidence, source.source, step, error=error_pt or None)
+        v = float(base.value) * scale
+        return measured(round(v, 3), base.confidence, base.source, step, error=abs(v - pt))
     tol = c["size_snap_tolerance_pt"]
     if source.source != Provenance.EXACT:
         tol = max(tol, c.get("size_snap_sigma", 1.5) * max(error_pt, 0.0))
@@ -1161,6 +1174,7 @@ def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: di
     呼叫端已經在更大的範圍定案過（例如整張表格，見 _table）就傳 settled 進來。
     snap=False 時字級不吸附格點（給 _keep_breaks 比較斷行用）。"""
     step = f"{NAME}.font_size@{VERSION}"
+    snap_scale = float((doc_fonts or {}).get("_snap_scale", 1.0))
     if settled is None:
         settled = _settle(lines, w, c, doc_fonts or {})
     out: list[StyledRun] = []
@@ -1171,14 +1185,14 @@ def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: di
                 text = joiners[i - 1] + text
             if id(r) in settled:
                 pt, err, family, fconf, bold, italic = settled[id(r)]
-                size = _snap_size(pt, c, r.font_size, step, err) if snap else measured(round(pt, 3), r.font_size.confidence, r.font_size.source, step, error=err or None)
+                size = _snap_size(pt, c, r.font_size, step, err, snap_scale) if snap else measured(round(pt, 3), r.font_size.confidence, r.font_size.source, step, error=err or None)
                 font = _font(r, subs, family, fconf)
             elif not snap:
                 size = measured(round(r.font_size.value * w, 3), r.font_size.confidence, r.font_size.source, step)  # 同 _snap_size 不吸附的結果
                 font = _font(r, subs)
                 bold, italic = r.bold.value, r.italic.value
             else:
-                size = _snap_size(r.font_size.value * w, c, r.font_size, step)
+                size = _snap_size(r.font_size.value * w, c, r.font_size, step, scale=snap_scale)
                 font = _font(r, subs)
                 bold, italic = r.bold.value, r.italic.value
             color = r.color.value
@@ -1236,6 +1250,11 @@ _SOURCE_BREAK_MAX_EM = 0.25  # 照原圖斷行加寬文字框時，最長一行�
 # 加寬時框寬放在 lo（最長一行）之後多少：範圍的一半，但最多這麼多個字高。範圍全開（下一個字差很多才會被拉上來，
 # 例如段落最後一行、或下一個字很長）時不必放到正中間，多留 0.1 個字高給目標軟體略寬的字就夠了
 _SOURCE_BREAK_PAD_EM = 0.1
+
+
+def _default_border_pt(w: float, ref_w: float, c: dict) -> float:
+    """量不到框線粗細時的預設粗細（pt）：基準頁寬（ref_w）下 0.5 pt，頁面是基準的幾倍就乘幾倍，最細 table_border_min_pt（見 _table）。"""
+    return max(float(c.get("table_border_min_pt", 0.25)), 0.5 * w / ref_w if ref_w > 0 else 0.5)
 
 
 def _fit_source_breaks(paras: list[tuple[list[StyledRun], float, list[int]]], width: float) -> float | None:

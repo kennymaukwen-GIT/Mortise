@@ -1995,25 +1995,26 @@ def fit_source_lines(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str,
     return spacing, before, count(limit)
 
 
-def written_chars(sp: StyledParagraph, ctx: Ctx, latin: str, spacing: Optional[list[int]] = None) -> Optional[list[tuple[str, float]]]:
+def written_chars(sp: StyledParagraph, ctx: Ctx, latin: str, spacing: Optional[list[int]] = None, exact: bool = False) -> Optional[list[tuple[str, float]]]:
     """這段寫進 Word 之後每個字的前進寬度（pt，已乘 ctx.scale，含字距）：字級是寫入的半點（half_pt）、字距是寫入的整數 twip
     （spacing 的緊縮字距 ＋ half_point_spacing 的半點補償，與 build_paragraph 寫的一樣）。中日韓文字用驗證字型量（同 fit_source_lines）。
     為什麼要照寫入的數字算：半點字級與整數 twip 字距各有最多 0.25 pt、0.025 pt／字的四捨五入誤差，一行幾十個字累積起來可以到 1 pt 以上，
     剛好跨過換行的門檻（合成資料：筆記照片一行行尾的「so」在原尺寸被擠到下一行，0.8 倍時沒有；用沒取整的字級算的範圍看不出來）。
+    exact=True：改用⑤的字級（不取整、不補字距，spacing 照算），也就是⑤、PDF、SVG 排版用的字寬（給 break_interval 找原圖的斷行位置）。
     量不到字型回傳 None。"""
     chars: list[tuple[str, float]] = []
     for k, r in enumerate(sp.runs):
         written = ctx.font_name(r.font, context_latin=latin, record=False)
         fam = (r.font.verification_family or r.font.family.value) if r.font.east_asian else written
-        exact = r.size_pt.value * ctx.scale
-        q = half_pt(exact)
-        adv = _char_advances(r.text, fam, q / 2, r.bold)
+        size = r.size_pt.value * ctx.scale
+        q = half_pt(size)
+        adv = _char_advances(r.text, fam, size if exact else q / 2, r.bold)
         if adv is None:
             return None
         tw = spacing[k] if spacing and k < len(spacing) else 0
-        if abs(exact * 2 - q) > 0.02:  # 同 build_paragraph：字級被取整到半點時，用字距補回寬度差
+        if not exact and abs(size * 2 - q) > 0.02:  # 同 build_paragraph：字級被取整到半點時，用字距補回寬度差
             fmt = RunFmt(ascii=(latin or written) if r.font.east_asian else written, east_asia=written, size_half=q, bold=r.bold, italic=r.italic, color="000000")
-            tw += half_point_spacing(r.text, fmt, r.font.east_asian, exact)
+            tw += half_point_spacing(r.text, fmt, r.font.east_asian, size)
         chars.extend((ch, a + tw / 20.0) for ch, a in zip(r.text, adv))
     return chars
 
@@ -2029,14 +2030,8 @@ class BreakInterval:
         return iter((self.lo, self.hi))
 
 
-def break_interval(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str, spacing: Optional[list[int]] = None) -> Optional[BreakInterval]:
-    """這段寫進 Word 之後（字寬見 written_chars）在 width_pt（已乘 ctx.scale）裡照 wrapped_line_count 的規則斷行，
-    回傳 BreakInterval（lo, hi, lines）：lo＝最長一行的寬（行尾空白不算，首行縮排、懸掛縮排算進去）；hi＝自動換行的各行裡，
-    「這一行＋空白＋下一個字」最窄的寬（沒有自動換行時是無限大）；lines＝斷出來的行數。
-    換行寬度在 lo 以上、hi 以下，斷行位置都和 width_pt 時一樣。spacing 是每個文字段的字距（twip）。量不到字型回傳 None。"""
-    chars = written_chars(sp, ctx, latin, spacing)
-    if chars is None:
-        return None
+def _break_tokens(chars: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """把逐字寬度切成可以斷行的單位：w＝一個字（拉丁字母連成的字、或一個中日韓文字）、s＝空白、n＝強制換行。"""
     tokens: list[tuple[str, float]] = []
     word = 0.0
     for ch, w in chars:
@@ -2049,22 +2044,57 @@ def break_interval(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str, s
             word += w
     if word:
         tokens.append(("w", word))
-    first = sp.first_line_indent_pt * ctx.scale
+    return tokens
+
+
+def _break_walk(tokens: list[tuple[str, float]], first: float, width_pt: Optional[float] = None,
+                starts: Optional[set[int]] = None) -> tuple[float, float, int, set[int]]:
+    """照 wrapped_line_count 的規則走一遍斷行。width_pt：寬度內放不下下一個字就換行（貪婪斷行）；
+    starts：改成在這些位置（tokens 的序號）換行，不看寬度。回傳（lo, hi, 行數, 自動換行的位置）：
+    lo＝最長一行的寬（行尾空白不算，首行縮排、懸掛縮排算進去），hi＝自動換行的各行「這一行＋空白＋下一個字」最窄的寬。"""
     off_first, off_rest = max(0.0, first), max(0.0, -first)
     lo, hi, x, pend, off, lines = 0.0, float("inf"), 0.0, 0.0, off_first, 1
-    for kind, w in tokens:
+    wraps: set[int] = set()
+    for i, (kind, w) in enumerate(tokens):
         if kind == "n":
             lo, x, pend, off, lines = max(lo, x + off), 0.0, 0.0, off_rest, lines + 1
         elif kind == "s":
             if x > 0:
                 pend += w
         else:
-            if x > 0 and x + pend + w > width_pt - off:
+            brk = (i in starts) if starts is not None else (width_pt is not None and x + pend + w > width_pt - off)
+            if x > 0 and brk:
                 lo, hi = max(lo, x + off), min(hi, x + pend + w + off)
                 x, off, lines = 0.0, off_rest, lines + 1
+                wraps.add(i)
             x = w if x == 0 else x + pend + w
             pend = 0.0
-    return BreakInterval(max(lo, x + off), hi, lines)
+    return max(lo, x + off), hi, lines, wraps
+
+
+def break_interval(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str, spacing: Optional[list[int]] = None) -> Optional[BreakInterval]:
+    """這段在 width_pt（已乘 ctx.scale）裡的斷行位置，以及寫進 Word 之後（字寬見 written_chars）保持這些斷行位置的寬度範圍。
+    回傳 BreakInterval（lo, hi, lines）：換行寬度在 lo 以上、hi 以下時，Word 的斷行位置都和這裡一樣；lines＝行數（含強制換行）。
+    lo＝最長一行的寬（行尾空白不算，首行縮排、懸掛縮排算進去）；hi＝自動換行的各行裡「這一行＋空白＋下一個字」最窄的寬（沒有自動換行時是無限大）。
+
+    斷行位置用⑤的字寬（不取整的字級，written_chars 的 exact）在 width_pt 貪婪斷行：⑤把框寬定在「用這個字寬斷行會和原圖一樣」的地方
+    （s5_settings._fit_source_breaks），PDF、SVG 也照這個字寬排，所以這就是原圖的斷行。寬度範圍則用寫進檔案的字寬（半點字級、整數 twip 字距）算。
+    以前斷行位置也用寫進檔案的字寬找：取整讓一行短了 0.16 pt，下一個字「剛好放得下」，於是把錯的斷行（English 被拉上一行）當成目標鎖住
+    （合成資料：shot144tag_slide 原尺寸 Word 版面固定 0.958 → 0.879）。
+    寫進檔案的字寬排不出這些斷行時（lo ≥ hi，取整差太多），退回用寫進檔案的字寬貪婪斷行的範圍。spacing 是每個文字段的字距（twip）。量不到字型回傳 None。"""
+    exact = written_chars(sp, ctx, latin, spacing, exact=True)
+    chars = written_chars(sp, ctx, latin, spacing)
+    if exact is None or chars is None:
+        return None
+    first = sp.first_line_indent_pt * ctx.scale
+    ex_tokens, tokens = _break_tokens(exact), _break_tokens(chars)
+    if len(ex_tokens) == len(tokens):
+        _, _, lines, wraps = _break_walk(ex_tokens, first, width_pt=width_pt)
+        lo, hi, n, _ = _break_walk(tokens, first, starts=wraps)
+        if lo < hi:
+            return BreakInterval(lo, hi, n)
+    lo, hi, n, _ = _break_walk(tokens, first, width_pt=width_pt)
+    return BreakInterval(lo, hi, n)
 
 
 # ---------- 字型量度（基線補償、估計行高用） ----------
