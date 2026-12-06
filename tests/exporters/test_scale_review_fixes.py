@@ -227,3 +227,30 @@ def test_flow_margin_uses_the_rotated_extent():
     assert (y0, y1) == (pytest.approx(306.0), pytest.approx(506.0))
     flat = SimpleNamespace(x=10.0, y=20.0, w=30.0, h=40.0, rotation=0.0)
     assert docx_flow._extent(flat) == (10.0, 20.0, 40.0, 60.0)
+
+
+# ---------- 8. ⑦影像疊字要有多出來的墨跡、PowerPoint 位置分數不一刀切 ----------
+
+
+def _found_line(lid: str, y0: float, dy: float, crowded: bool):
+    core = 1.6 if crowded else 0.7
+    chunk = L.Chunk(x0=0.0, x1=200.0, ink=1.0, found=True, ncc=0.8, mass=core, core_mass=core, dx=0.0, dy=dy, crowded=crowded)
+    return L.LineResult(line_id=lid, text="This paragraph mixes words", element_id="b1", box_px=(0.0, y0, 200.0, y0 + 30.0),
+                        font_pt=12.0, found=1.0, unit_px=30.0, chunks=[chunk], ink=1.0)
+
+
+def test_image_overlap_needs_extra_ink():
+    """下一行的一段被找到上一行的位置，但那裡的墨跡沒有變多：是影像比對找錯位置，不是疊字。"""
+    a, b = _found_line("a", 0.0, 0.0, False), _found_line("b", 40.0, -38.0, False)
+    L._overlaps([a, b], dict(L.DEFAULTS))
+    assert a.overlap_with is None and b.overlap_with is None
+    a2, b2 = _found_line("a", 0.0, 0.0, True), _found_line("b", 40.0, -38.0, False)
+    L._overlaps([a2, b2], dict(L.DEFAULTS))
+    assert a2.overlap_with == "b" and b2.overlap_with == "a"
+
+
+def test_pptx_position_credit_is_continuous():
+    assert s7._position_credit(1.48, 1.5, 0.5) == 1.0
+    assert s7._position_credit(1.53, 1.5, 0.5) == pytest.approx(1.0 - 0.03 / 0.75)
+    assert s7._position_credit(2.25, 1.5, 0.5) == 0.0
+    assert s7._position_credit(1.6, 1.5, 0.0) == 0.0  # ramp 0：一刀切

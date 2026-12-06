@@ -825,14 +825,21 @@ def test_applied_fixes_survive_page_rerun(client, photo_job):
         before = set(now)
 
 
-def test_lost_anchor_unlocks_then_orphans(client):
-    """錨點沒記到（例如這個功能上線前套用的修正）：②重跑後那一行的字回到系統讀的，/labels 不再說「已套用」，
-    而是用題目快照對到新元素、列成待套用（解鎖）；再套用一次就回來。題目快照也對不到時列在 orphaned，可以復原。"""
+def test_lost_anchor_unlocks_then_orphans(client, monkeypatch):
+    """錨點檔不見了（例如這個功能上線前套用的修正）：下一次送修正（改紙張大小）時補記，字仍保住。
+    補記也失敗時：②重跑後那一行的字回到系統讀的，/labels 不再說「已套用」，而是用題目快照對到新元素、列成待套用（解鎖）；
+    再套用一次就回來。題目快照也對不到時列在 orphaned，可以復原。"""
+    from mortise.api import labeling as L
+
     job_id = _upload(client, "phone2.jpg", _photo_jpeg(7), "image/jpeg", consent=False)
     fix, _ = _answer_and_apply(client, job_id, 1, "QL LOST", n_right=0)
     pipe_dir = _pipe(job_id).dir
     (pipe_dir / "anchors.json").unlink()
     _rerun_page(client, job_id, "size")
+    assert _texts(job_id).get(fix[0]["element_id"]) == "QL LOST 1"  # 送改大小時補記了錨點
+    monkeypatch.setattr(L, "capture_anchors", lambda pipe, new=(): 0)  # 模擬記不到錨點
+    (pipe_dir / "anchors.json").unlink()
+    _rerun_page(client, job_id, "corners")
     assert "QL LOST 1" not in _texts(job_id).values()  # 沒有錨點：③對不回來
     s = client.get(f"/api/jobs/{job_id}/labels").json()
     assert s["applied"] == 0 and s["orphaned"] == [] and len(s["pending"]) == 1
@@ -843,7 +850,7 @@ def test_lost_anchor_unlocks_then_orphans(client):
     assert _texts(job_id)[new_id] == "QL LOST 1"
     assert client.get(f"/api/jobs/{job_id}/labels").json()["applied"] == 1
     # 錨點與題目快照都對不到（那一塊被裁掉）：列為對不到、不鎖定
-    (pipe_dir / "anchors.json").unlink()
+    (pipe_dir / "anchors.json").unlink(missing_ok=True)
     path = pipe_dir / "labels" / "labels.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     for a in data["answers"]:

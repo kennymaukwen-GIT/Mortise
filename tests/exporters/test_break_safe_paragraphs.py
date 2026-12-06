@@ -57,6 +57,8 @@ def test_pptx_right_margin_only_on_the_paragraph_that_would_pull_up(tmp_path):
         import pytest
 
         pytest.skip(f"伺服器上找不到 {FAM}")
+    # 原圖的行數＝在 200 pt 斷出來的行數（PowerPoint 的斷行安全只處理照原圖行數斷行的段落，見 pptx._break_safe_box）
+    first = first.model_copy(update={"source_line_count": len(wrap_starts(first.runs, 200.0 + EPS_PT, 0.0))})
     lo, hi = got
     assert hi - lo > 1.0
     slack = 1.0

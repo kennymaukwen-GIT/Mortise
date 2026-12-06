@@ -394,13 +394,27 @@ def _line_factor(found) -> float:
 
 def _pptx_page_score(p: PageReport, found, c, tol_scale: float = 1.0) -> float:
     """PowerPoint（LibreOffice 渲染）這一頁的分數：(0.5 × 相似度 ＋ 0.5 × 文字框一致率) × 逐行分數。渲染結果少了這一頁是 0。
-    位置誤差合格線 position_tolerance_pt 乘上 tol_scale（tolerance_scale：頁面設大設小時跟著工作影像的像素換算）。"""
+    位置誤差合格線 position_tolerance_pt 乘上 tol_scale（tolerance_scale：頁面設大設小時跟著工作影像的像素換算）。
+    文字框一致率：文字、斷行都對的框，位置誤差在合格線以內算 1，超過合格線的 position_tolerance_ramp 倍以內線性遞減到 0（_position_credit）。
+    以前是一刀切：誤差剛好在合格線附近的框（例如 1.48 與 1.53 pt，差別只是 LibreOffice 座標的取整），
+    同一份投影片只因頁面大小不同，文字框一致率就在 1 和 2/3 之間跳（合成資料：截圖投影片 PowerPoint 0.995 ↔ 0.827）。"""
     if p.target_similarity is None:
         return 0.0
     boxes = [e for e in p.elements if e.kind in ("text_box", "table")]
-    good = [e for e in boxes if e.text_match and e.linebreak_match and (e.position_error_pt or 0.0) <= c["position_tolerance_pt"] * tol_scale]
-    text_score = len(good) / len(boxes) if boxes else 1.0
+    tol = c["position_tolerance_pt"] * tol_scale
+    ramp = float(c.get("position_tolerance_ramp", 0.5))
+    good = sum(_position_credit(e.position_error_pt or 0.0, tol, ramp) for e in boxes if e.text_match and e.linebreak_match)
+    text_score = good / len(boxes) if boxes else 1.0
     return (0.5 * p.target_similarity + 0.5 * text_score) * _line_factor(found)
+
+
+def _position_credit(err: float, tol: float, ramp: float) -> float:
+    """位置誤差的得分：合格線（tol）以內 1；超過時在 tol ×（1 ＋ ramp）以內線性遞減到 0；ramp 是 0 時一刀切。"""
+    if err <= tol:
+        return 1.0
+    if ramp <= 0 or tol <= 0:
+        return 0.0
+    return max(0.0, 1.0 - (err - tol) / (ramp * tol))
 
 
 def _readback_page_score(fr, page_index: int, found, fallback: Optional[float]) -> Optional[float]:

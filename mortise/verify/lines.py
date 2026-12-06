@@ -19,7 +19,7 @@
        疊字：(a) 有些段在找到的位置上，字的中段（去掉上下各兩成）墨跡變成原圖的 line_overlap_mass 倍以上——
              別的字疊了上來（行距很緊時上下行字母的上下緣碰進來不算，因為只看中段）；這些段佔全行至少 line_crowded_share，
              或有一段到 line_overlap_mass_strong 倍（不論佔多少）。一到三個字的短行（頁碼）換了字型中段墨跡就差很多，只認後者。
-             (b) 兩行在成品上找到的位置互相重疊，在原圖上卻沒有。
+             (b) 兩行在成品上找到的位置互相重疊，在原圖上卻沒有，而且其中一段的墨跡真的變多（見 (a) 的 line_overlap_mass）。
        被畫到別處：原位置找不到的行，在上下各 line_relocate_rows 個字高的範圍裡整行再找一次（要更像：line_relocate_ncc）；
              找到了、而且落點上那一行的中段墨跡真的變多，就記成「被畫到那裡、和那一行疊在一起」。
        字的顏色：找到的段裡「確定是字」的像素，原圖與成品各取「字的顏色 − 底色」的中位數，比兩個方向的夾角
@@ -622,7 +622,7 @@ def _relocate(results: list[LineResult], O: np.ndarray, R: np.ndarray, p: dict) 
 
 
 def _overlaps(results: list[LineResult], p: dict) -> None:
-    """兩行在成品上找到的位置互相重疊、在原圖上卻沒有：兩行都記成疊在一起。
+    """兩行在成品上找到的位置互相重疊、在原圖上卻沒有，而且那裡的墨跡真的變多：兩行都記成疊在一起。
     被畫到別的位置的行（_relocate 找到的）也算：它在新位置上和哪一行重疊，就記成和那一行疊在一起。
     只看每一行中間那一半高度（上下各去掉四分之一），行距很緊的原稿本來就會碰到的上下緣不算。"""
     boxes = []
@@ -666,6 +666,13 @@ def _overlaps(results: list[LineResult], p: dict) -> None:
                     rejected.add(moved.line_id)
                     continue
                 accepted.add(moved.line_id)
+            elif not (ch_i.crowded or ch_j.crowded):
+                # 兩段都找到、位置重疊，但那裡的墨跡沒有變多（兩段的中段墨跡都不到 line_overlap_mass 倍）：真的疊在一起時，
+                # 兩行的筆畫會堆在同一個地方，墨跡一定變多；沒變多表示其中一段是把鄰行長得像的字誤認成自己（影像比對找錯位置）。
+                # 以前只看位置，找錯位置與否隨渲染的細微差異翻動，同一份輸出只因頁面大小不同就時有時無
+                # （合成資料：slide_photo_s2025 Word 可重排，頁寬 0.8 倍時「English text」的一段被找到上一行，判成疊字，0.410 → 0.295；
+                # 兩段的中段墨跡只有原圖的 0.70、0.72 倍）。
+                continue
             ri.overlap_with = ri.overlap_with or rj.line_id
             rj.overlap_with = rj.overlap_with or ri.line_id
     for r in results:
