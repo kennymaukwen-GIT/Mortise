@@ -452,7 +452,8 @@ def _iou(a: tuple, b: tuple) -> float:
 
 def _match(anchors: list[tuple[Any, tuple, Any]], cands: list[tuple[str, tuple, Any]], p: Optional[dict] = None) -> dict[Any, str]:
     """錨點（鍵、原圖外框、當時的字）對到新元素（編號、原圖外框、字）：重疊夠（或中心很近）、字也像，或重疊很多，或字幾乎一樣而且不遠，才算。
-    分數 = 重疊比例 + 字的相似度 − 0.05 × 中心距離（行高為單位），由高到低一對一配（一個新元素只給一個錨點）。"""
+    分數 = 重疊比例 + 字的相似度 − 0.05 × 中心距離（行高為單位），由高到低一對一配（一個新元素只給一個錨點）。
+    錨點的字可以給好幾個（tuple／list：系統當時讀的字、使用者改成的字），取最像的那個——新元素可能已經套用了使用者的字。"""
     p = p or DEFAULT_PARAMS
     pairs = []
     for ak, ab, at in anchors:
@@ -463,7 +464,7 @@ def _match(anchors: list[tuple[Any, tuple, Any]], cands: list[tuple[str, tuple, 
             iou = _iou(ab, cb)
             if iou <= 0 and d > float(p["anchor_max_dist"]):
                 continue
-            s = _sim(at, ct)
+            s = max((_sim(t, ct) for t in at), default=0.0) if isinstance(at, (tuple, list)) else _sim(at, ct)
             ok = ((iou >= float(p["anchor_min_iou"]) or d <= float(p["anchor_near"])) and s >= float(p["anchor_min_text"])) \
                 or iou >= float(p["anchor_iou_alone"]) or (s >= float(p["anchor_text_alone"]) and d <= float(p["anchor_max_dist"]))
             if ok:
@@ -628,7 +629,8 @@ def _reanchor(pipe, stage: int, page: int, art: Any) -> Any:
         anc = []
         for eid in ks:
             a = anchors[eid]
-            anc.append((eid, _src_boxes(_to_source_fn(a["geom"], store), [tuple(a["box"])])[0], a.get("text", "")))
+            alts = [a.get("text", "")] + [str(c.new_value) for c in cors if c.element_id == eid and c.field == "text" and isinstance(c.new_value, str)]
+            anc.append((eid, _src_boxes(_to_source_fn(a["geom"], store), [tuple(a["box"])])[0], tuple(alts)))
         found.update(_match(anc, [(x[0], b, x[2]) for x, b in zip(cs, cand_src)], p))
     if not found:
         return art
@@ -662,15 +664,19 @@ def _remap(pipe, a: _Arts, answers: list[dict[str, Any]], present: set[tuple[int
     """回答指的元素在現在的產物裡找不到（②重跑後編號變了）：用題目快照的錨點對到現在的元素。回傳（頁、舊編號）→ 新編號。
     舊的題目快照沒有錨點（這個功能上線前出的題）：退回頁面的比例位置（x ÷ 頁寬、y ÷ 頁高）＋字比對。"""
     lost: dict[tuple[int, str], dict[str, Any]] = {}
+    vals: dict[tuple[int, str], list[str]] = {}  # 使用者改成的字：這一行可能已經套用了使用者的字，也拿來比
     for ans in answers:
         q = ans.get("question") or {}
         page, eid = q.get("page_index"), q.get("element_id")
         if page is None or not eid or (int(page), eid) in present:
             continue
         lost[(int(page), str(eid))] = q
+        if ans.get("answer") == "wrong" and q.get("field") == "text" and isinstance(ans.get("value"), str):
+            vals.setdefault((int(page), str(eid)), []).append(ans["value"])
     if not lost:
         return {}
-    ckey = (a.key, tuple(sorted(lost)))
+    sig = json.dumps([[k, q.get("anchor"), q.get("focus") or q.get("box"), vals.get(k)] for k, q in sorted(lost.items())], ensure_ascii=False, sort_keys=True, default=str)
+    ckey = (a.key, hashlib.sha1(sig.encode("utf-8")).hexdigest())
     with _REMAP_LOCK:
         hit = _REMAP.get(ckey)
     if hit is not None:
@@ -707,6 +713,7 @@ def _remap(pipe, a: _Arts, answers: list[dict[str, Any]], present: set[tuple[int
                 if not box:
                     continue
                 text = an.get("text", q.get("system_value") if kind == "t" else "")
+                text = (text, *vals.get((page, eid), [])) if kind == "t" else text
                 if an.get("geom"):
                     anc_src.append((eid, _src_boxes(_to_source_fn(an["geom"], store), [tuple(box)])[0], text))
                 else:

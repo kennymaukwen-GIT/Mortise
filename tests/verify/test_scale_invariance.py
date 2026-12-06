@@ -36,15 +36,14 @@ MAX_SPREAD = 0.02
 NEEDS_LO = pytest.mark.skipif(not libreoffice.available(), reason="沒有 LibreOffice：Word、PowerPoint 要經 LibreOffice 渲染才能評分")
 
 
-@pytest.fixture(scope="module")
-def base(tmp_path_factory):
-    """合成截圖跑完①到④，回傳（設定、Store、各階段產物、工作目錄）。"""
-    tmp = tmp_path_factory.mktemp("scale")
+def _screenshot(tmp_path_factory, dpi: float):
+    """slide_basic.pdf 畫成 dpi 的截圖跑完①到④，回傳（設定、Store、各階段產物、工作目錄）。"""
+    tmp = tmp_path_factory.mktemp(f"scale{int(dpi)}")
     d = pdf.open_document(str(FIXTURES / "slide_basic.pdf"))
     try:
         reader = pdf.PageReader(d, 0)
         try:
-            image = reader.render(96.0).convert("RGB")
+            image = reader.render(dpi).convert("RGB")
         finally:
             reader.close()
     finally:
@@ -59,31 +58,33 @@ def base(tmp_path_factory):
     return cfg, st, st.load("s1/source_doc", SourceDoc), st.load("s2/page-001", PageSpec), st.load("s3/page-001", ElementList), st.load("s4/layout", Layout), tmp / "job"
 
 
+@pytest.fixture(scope="module")
+def base(tmp_path_factory):
+    """合成截圖（96 dpi）。"""
+    return _screenshot(tmp_path_factory, 96.0)
+
+
 def _resized(spec: PageSpec, k: float) -> PageSpec:
     """使用者把頁寬改成 k 倍（②的使用者修正單把頁寬記成使用者填的值：來源 USER、鎖定）。"""
     return spec.model_copy(update={"page_width_pt": by_user(spec.page_width_pt.value * k, "test")})
 
 
-def _score(base, sp: PageSpec, fmt: OutputFormat, tag: str) -> float:
-    cfg, st, doc, _spec, el, layout, _job = base
-    styled = s5_settings.run(doc, [sp], [el], layout, cfg, [])
-    files = [s6_export.run(styled, fmt, tag, cfg, st)]
-    report = s7_verify.run(doc, [sp], [el], layout, styled, files, cfg, st)
-    return report.format_scores[fmt.value]
+_CACHE: dict[tuple, FidelityReport] = {}
 
 
-_CACHE: dict[tuple, float] = {}
+def _report(base, fmt: OutputFormat, k: float) -> FidelityReport:
+    key = (fmt, k)
+    if key not in _CACHE:
+        cfg, st, doc, spec, el, layout, _job = base
+        sp = _resized(spec, k)
+        styled = s5_settings.run(doc, [sp], [el], layout, cfg, [])
+        files = [s6_export.run(styled, fmt, f"scale-{k}", cfg, st)]
+        _CACHE[key] = s7_verify.run(doc, [sp], [el], layout, styled, files, cfg, st)
+    return _CACHE[key]
 
 
 def _scores(base, fmt: OutputFormat) -> dict[float, float]:
-    spec = base[3]
-    out = {}
-    for k in KS:
-        key = (fmt, k)
-        if key not in _CACHE:
-            _CACHE[key] = _score(base, _resized(spec, k), fmt, f"scale-{k}")
-        out[k] = _CACHE[key]
-    return out
+    return {k: _report(base, fmt, k).format_scores[fmt.value] for k in KS}
 
 
 def _check(scores: dict[float, float]) -> None:
@@ -101,6 +102,31 @@ def _check(scores: dict[float, float]) -> None:
 ], ids=lambda f: f.value)
 def test_score_does_not_depend_on_page_size(base, fmt):
     _check(_scores(base, fmt))
+
+
+@NEEDS_LO
+def test_word_fixed_keeps_the_source_line_breaks_at_any_page_size(base):
+    """Word（版面固定）：五種頁面大小，每一行都照原圖斷行（半點字級、整數 twip 字距取整後，行尾的字不會被擠下去或拉上來）。
+    審查時合成照片在原尺寸有一行換錯、0.8 倍時 14 行換錯（Word 固定 0.718 → 0.527）。"""
+    for k in (0.55,) + KS + (1.9,):
+        rep = _report(base, OutputFormat.DOCX_FIXED, k)
+        fr = next(f for f in rep.format_reports if f.format == OutputFormat.DOCX_FIXED)
+        bad = [i.message for p in fr.pages for i in p.issues if i.code in ("line_rewrapped", "line_extra")]
+        assert not bad, f"{k} 倍：{bad[:2]}"
+
+
+@NEEDS_LO
+def test_word_fixed_keeps_the_source_line_breaks_on_a_144_dpi_screenshot(tmp_path_factory):
+    """144 dpi 的截圖、原尺寸（沒改尺寸）：Word（版面固定）每一行都照原圖斷行。
+    審查修正途中，寫入 Word 的字寬（半點字級＋整數 twip）比⑤的字寬窄 0.16 pt，下一個字「剛好放得下」，
+    斷行安全寬度反而把錯的斷行（English 被拉上一行）鎖住（合成資料：Word 固定 0.958 → 0.879）。"""
+    cfg, st, doc, spec, el, layout, _job = _screenshot(tmp_path_factory, 144.0)
+    styled = s5_settings.run(doc, [spec], [el], layout, cfg, [])
+    files = [s6_export.run(styled, OutputFormat.DOCX_FIXED, "s144", cfg, st)]
+    rep = s7_verify.run(doc, [spec], [el], layout, styled, files, cfg, st)
+    fr = next(f for f in rep.format_reports if f.format == OutputFormat.DOCX_FIXED)
+    bad = [i.message for p in fr.pages for i in p.issues if i.code in ("line_rewrapped", "line_extra")]
+    assert not bad, bad[:2]
 
 
 def test_user_correction_path_gives_the_same_score(base, tmp_path):

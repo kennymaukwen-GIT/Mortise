@@ -848,9 +848,6 @@ def test_lost_anchor_unlocks_then_orphans(client, monkeypatch):
     r = client.post(f"/api/jobs/{job_id}/labels/apply")
     assert r.json()["applied"] == 1 and _wait(client, job_id)["status"] == "done"
     assert _texts(job_id)[new_id] == "QL LOST 1"
-    _dbg = client.get(f"/api/jobs/{job_id}/labels").json()  # DEBUG-TMP
-    _ctx = L._context(_pipe(job_id), job_id, _labels(job_id))  # DEBUG-TMP
-    print("DEBUG", new_id, _dbg["applied"], _dbg["pending"], _dbg["orphaned"], _ctx.moved, list(_ctx.applied), [(c.element_id, c.new_value) for c in _pipe(job_id).corrections])  # DEBUG-TMP
     assert client.get(f"/api/jobs/{job_id}/labels").json()["applied"] == 1
     # 錨點與題目快照都對不到（那一塊被裁掉）：列為對不到、不鎖定
     (pipe_dir / "anchors.json").unlink(missing_ok=True)
