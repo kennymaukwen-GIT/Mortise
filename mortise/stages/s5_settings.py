@@ -34,7 +34,7 @@ from ..tools.fonts import has_cjk, verification_font
 from ..tools.units import to_pt
 
 NAME = "s5"
-VERSION = "6"
+VERSION = "7"  # 7：頁面大小不影響結果的審查修正（原圖斷行的加寬方式、基準頁寬的框線與字級吸附）
 
 _APPS = [
     ("powerpoint", "powerpoint"), ("impress", "libreoffice_impress"), ("keynote", "keynote"), ("google slides", "google_slides"),

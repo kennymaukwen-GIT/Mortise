@@ -86,7 +86,7 @@ from ..verify import lines as line_check
 from . import s2_page, s3_recognize
 
 NAME = "s7"
-VERSION = "7"
+VERSION = "8"  # 8：渲染解析度與容許差以②推定的頁寬為基準（沒改尺寸時與以前相同）、短行疊字判斷
 
 # 逐行文字對照的問題說明前面加的渲染來源
 _WHERE = {OutputFormat.PDF: "可編輯 PDF", OutputFormat.SVG: "SVG", OutputFormat.PPTX: "PowerPoint 經 LibreOffice 渲染",

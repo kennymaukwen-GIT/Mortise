@@ -472,7 +472,11 @@ def test_answer_batch_resend_undo_and_no_reserve(client, scan, tmp_path):
     s = r2.json()["summary"]
     assert (s["answered"], s["right"], s["wrong"], s["fixed"], s["skipped"]) == (5, 3, 2, 1, 1)
     assert s["pending"] == [{"field": "text", "value": fixed_value, "element_id": text[3]["element_id"], "page": text[3]["page"]}]
-    assert s["consented"] is False and s["calibration"]["rows"] >= 5 and s["calibration"]["more_answers"] > 0
+    assert s["consented"] is False and s["calibration"] is None and s["orphaned"] == []  # 每答一題不算全伺服器的統計
+    # 「再累積 N 筆」只算會進到校準的答案（勾了同意的工作）：這份沒同意的工作的 5 筆不算進去
+    cal = client.get(f"/api/jobs/{job_id}/labels").json()["calibration"]
+    assert cal["this_job"] == 5 and cal["counted"] is False and cal["scope"] == "consented"
+    assert cal["rows"] == 0 and cal["more_answers"] >= 50 and cal["ready"] is False
     # 回答帶著出題當時的快照（系統值、信心值、抽題方式）
     it = labels_feedback_items(_labels(job_id))
     conf = {c["element_id"]: c for c in it["confirmations"]}
