@@ -1,8 +1,8 @@
 {
  "schema": "mortise.scorecard/1",
  "engine": {
-  "version": "mortise-0.1.0+s1v3.s2v10.s3v3.s4v5.s5v9.s6v7.s7v9-cfg16999bf2-ocrbbb248-uv753d-src60908302",
-  "name": "楓鯨-09",
+  "version": "mortise-0.1.0+s1v3.s2v10.s3v3.s4v5.s5v9.s6v7.s7v9-cfg16999bf2-ocrbbb248-uv753d-src3f52a89b",
+  "name": "栗蝶-32",
   "components": {
    "package": "0.1.0",
    "stages": {
@@ -61,7 +61,7 @@
    },
    "source": {
     "files": 85,
-    "hash": "60908302"
+    "hash": "3f52a89b"
    },
    "verify_engine": "LibreOffice 24.2.7.2 420(Build:2)"
   }
@@ -73,12 +73,12 @@
   "pptx",
   "docx_flow"
  ],
- "created": "2026-12-07T09:05:34",
+ "created": "2026-12-07T14:11:43",
  "machine": {
   "cpus": 4,
   "python": "3.13.18",
   "system": "Linux",
-  "load_at_start": 1.5244140625,
+  "load_at_start": 0.43408203125,
   "jobs": 2,
   "fingerprint": {
    "format": "mortise.machine/1",
@@ -87,9 +87,9 @@
    "os": "Ubuntu 24.04.5 LTS",
    "libc": "glibc 2.39",
    "cpu": {
-    "model": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
     "cores": 4,
-    "flags": "fcffb7e7"
+    "flags": "8868391f"
    },
    "python": "3.13.18 (CPython)",
    "packages": {
@@ -118,7 +118,7 @@
     "count": 111,
     "hash": "3f056566c2a9"
    },
-   "hash": "f82555177e4d",
+   "hash": "de1c1af08e29",
    "ocr": "bbb248",
    "uv": "753d"
   }
@@ -138,7 +138,7 @@
   "fingerprint": "",
   "active": []
  },
- "wall_seconds": 147.6,
+ "wall_seconds": 166.7,
  "items": [
   {
    "name": "slide_basic.pdf",
@@ -182,9 +182,9 @@
    "synth.py": "8dc044c23fbb5b691534dce27c3f56f282a7b166b7b55edcedf35b2b55025886",
    "runner.py": "aeca87eeef378862190d765795f2cecfb72cb26d1a840316787fc1f6255e02df",
    "metrics.py": "630da459546fbeb169ae8a1b4fb87fc1a969555369384c947903920001c67656",
-   "scorecard.py": "1993bf330dba982b33718a8dcca8b034158b882f638afa2000e4e3a2f377e07a"
+   "scorecard.py": "5fe6aec677d56b4494348104647968378ad563fca6e701bdf9ca6ac77012fcac"
   },
-  "hash": "f77fd667"
+  "hash": "adbe619f"
  },
  "evaluations": [
   {
@@ -194,7 +194,7 @@
    "variant": "native",
    "category": "native",
    "pages": 1,
-   "seconds": 8.46,
+   "seconds": 8.87,
    "metrics": {
     "rasterized_page": 0.0,
     "e2e_score": 0.7907895211426894,
@@ -206,7 +206,7 @@
     "fmt_pdf": 0.9983462691307068,
     "fmt_pptx": 0.9991333186626434,
     "fmt_docx_flow": 0.7759359302316905,
-    "seconds_per_page": 8.46
+    "seconds_per_page": 8.87
    }
   },
   {
@@ -216,7 +216,7 @@
    "variant": "screenshot",
    "category": "screenshot",
    "pages": 1,
-   "seconds": 13.55,
+   "seconds": 14.27,
    "metrics": {
     "text_recall": 0.875,
     "text_precision": 1.0,
@@ -253,7 +253,7 @@
     "fmt_pdf": 0.9423208293444075,
     "fmt_pptx": 0.9967654943466187,
     "fmt_docx_flow": 0.7500610646077849,
-    "seconds_per_page": 13.55
+    "seconds_per_page": 14.27
    }
   },
   {
@@ -263,7 +263,7 @@
    "variant": "photo",
    "category": "photo",
    "pages": 1,
-   "seconds": 23.2,
+   "seconds": 25.8,
    "metrics": {
     "text_recall": 0.875,
     "text_precision": 1.0,
@@ -307,8 +307,8 @@
     "quad_corner_err_pct": 0.010065368199027511,
     "quad_flagged": 0.0,
     "quad_confident_wrong": 0.0,
-    "quad_ms": 390.77678800003923,
-    "seconds_per_page": 23.2
+    "quad_ms": 366.8933580001976,
+    "seconds_per_page": 25.8
    },
    "page_quad_status": [
     "ok"
@@ -327,7 +327,7 @@
    "variant": "native",
    "category": "native",
    "pages": 2,
-   "seconds": 7.23,
+   "seconds": 8.53,
    "metrics": {
     "rasterized_page": 0.0,
     "e2e_score": 0.9982872277498245,
@@ -339,7 +339,7 @@
     "fmt_pdf": 0.9988893121480942,
     "fmt_pptx": 0.9982568919658661,
     "fmt_docx_flow": 0.998534545302391,
-    "seconds_per_page": 3.615
+    "seconds_per_page": 4.265
    }
   },
   {
@@ -349,7 +349,7 @@
    "variant": "scan",
    "category": "scan",
    "pages": 1,
-   "seconds": 27.16,
+   "seconds": 30.23,
    "metrics": {
     "text_recall": 1.0,
     "text_precision": 1.0,
@@ -384,7 +384,7 @@
     "fmt_docx_flow": 0.8973780910043124,
     "table_found": 1.0,
     "table_shape_exact": 1.0,
-    "seconds_per_page": 27.16
+    "seconds_per_page": 30.23
    }
   },
   {
@@ -394,7 +394,7 @@
    "variant": "photo",
    "category": "photo",
    "pages": 1,
-   "seconds": 42.32,
+   "seconds": 48.53,
    "metrics": {
     "text_recall": 1.0,
     "text_precision": 1.0,
@@ -438,8 +438,8 @@
     "quad_corner_err_pct": 0.028255097518213552,
     "quad_flagged": 1.0,
     "quad_confident_wrong": 0.0,
-    "quad_ms": 490.70037199999206,
-    "seconds_per_page": 42.32
+    "quad_ms": 628.5023239997827,
+    "seconds_per_page": 48.53
    },
    "page_quad_status": [
     "low_contrast"
@@ -458,7 +458,7 @@
    "variant": "curved_curl_top",
    "category": "curved",
    "pages": 1,
-   "seconds": 26.87,
+   "seconds": 38.75,
    "metrics": {
     "text_recall": 0.9545454545454546,
     "text_precision": 0.9545454545454546,
@@ -505,8 +505,8 @@
     "quad_corner_err_pct": 5.643071600836754,
     "quad_flagged": 1.0,
     "quad_confident_wrong": 0.0,
-    "quad_ms": 565.2322109999659,
-    "seconds_per_page": 26.87
+    "quad_ms": 637.5378660004571,
+    "seconds_per_page": 38.75
    },
    "page_quad_status": [
     "low_contrast"
@@ -525,7 +525,7 @@
    "variant": "native",
    "category": "native",
    "pages": 1,
-   "seconds": 10.13,
+   "seconds": 10.81,
    "metrics": {
     "rasterized_page": 0.0,
     "e2e_score": 0.8980556865948304,
@@ -537,7 +537,7 @@
     "fmt_pdf": 0.9311250329311683,
     "fmt_pptx": 0.8957437280051045,
     "fmt_docx_flow": 0.9297211807708159,
-    "seconds_per_page": 10.13
+    "seconds_per_page": 10.81
    }
   },
   {
@@ -547,7 +547,7 @@
    "variant": "screenshot",
    "category": "screenshot",
    "pages": 1,
-   "seconds": 43.49,
+   "seconds": 49.08,
    "metrics": {
     "text_recall": 1.0,
     "text_precision": 1.0,
@@ -582,7 +582,7 @@
     "fmt_pdf": 0.7713493370670778,
     "fmt_pptx": 0.7341658959428679,
     "fmt_docx_flow": 0.6802210309270655,
-    "seconds_per_page": 43.49
+    "seconds_per_page": 49.08
    }
   },
   {
@@ -592,7 +592,7 @@
    "variant": "curved_bend",
    "category": "curved",
    "pages": 1,
-   "seconds": 33.24,
+   "seconds": 44.04,
    "metrics": {
     "text_recall": 0.9038461538461539,
     "text_precision": 1.0,
@@ -638,8 +638,8 @@
     "quad_corner_err_pct": 26.399600360144426,
     "quad_flagged": 1.0,
     "quad_confident_wrong": 0.0,
-    "quad_ms": 468.3193990003929,
-    "seconds_per_page": 33.24
+    "quad_ms": 508.86267199985014,
+    "seconds_per_page": 44.04
    },
    "page_quad_status": [
     "curved_edge"
@@ -799,7 +799,7 @@
     "n": 4
    },
    "quad_ms": {
-    "mean": 478.7571925000975,
+    "mean": 535.4490550000719,
     "n": 4
    },
    "quad_success": {
@@ -815,7 +815,7 @@
     "n": 7
    },
    "seconds_per_page": {
-    "mean": 23.203500000000002,
+    "mean": 27.464499999999997,
     "n": 10
    },
    "shape_kind_accuracy": {
@@ -1005,7 +1005,7 @@
     "n": 4
    },
    "quad_ms": {
-    "mean": 478.7571925000975,
+    "mean": 535.4490550000719,
     "n": 4
    },
    "quad_success": {
@@ -1021,7 +1021,7 @@
     "n": 7
    },
    "seconds_per_page": {
-    "mean": 29.975714285714286,
+    "mean": 35.81428571428571,
     "n": 7
    },
    "shape_kind_accuracy": {
@@ -1108,7 +1108,7 @@
      "n": 3
     },
     "seconds_per_page": {
-     "mean": 7.401666666666667,
+     "mean": 7.9816666666666665,
      "n": 3
     }
    },
@@ -1222,7 +1222,7 @@
      "n": 2
     },
     "seconds_per_page": {
-     "mean": 28.520000000000003,
+     "mean": 31.674999999999997,
      "n": 2
     },
     "shape_kind_accuracy": {
@@ -1364,7 +1364,7 @@
      "n": 1
     },
     "seconds_per_page": {
-     "mean": 27.16,
+     "mean": 30.23,
      "n": 1
     },
     "size_error_pct": {
@@ -1526,7 +1526,7 @@
      "n": 2
     },
     "quad_ms": {
-     "mean": 440.73858000001565,
+     "mean": 497.69784099999015,
      "n": 2
     },
     "quad_success": {
@@ -1542,7 +1542,7 @@
      "n": 2
     },
     "seconds_per_page": {
-     "mean": 32.76,
+     "mean": 37.165,
      "n": 2
     },
     "shape_precision": {
@@ -1720,7 +1720,7 @@
      "n": 2
     },
     "quad_ms": {
-     "mean": 516.7758050001794,
+     "mean": 573.2002690001536,
      "n": 2
     },
     "quad_success": {
@@ -1736,7 +1736,7 @@
      "n": 2
     },
     "seconds_per_page": {
-     "mean": 30.055,
+     "mean": 41.394999999999996,
      "n": 2
     },
     "shape_kind_accuracy": {
@@ -1839,7 +1839,7 @@
    "scope": "images"
   },
   "seconds_per_page": {
-   "mean": 23.203500000000002,
+   "mean": 27.464499999999997,
    "n": 10,
    "scope": "overall"
   }
