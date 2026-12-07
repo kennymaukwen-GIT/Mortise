@@ -85,6 +85,12 @@ def _is_num(v: Any) -> bool:
 def _all_finite(obj: Any) -> bool:
     if isinstance(obj, float):
         return math.isfinite(obj)
+    if isinstance(obj, int) and not isinstance(obj, bool):
+        try:
+            float(obj)  # 大到轉不成浮點數的整數（例如 10**400）也算「不是有限值」
+        except OverflowError:
+            return False
+        return True
     if isinstance(obj, dict):
         return all(_all_finite(v) for v in obj.values())
     if isinstance(obj, (list, tuple)):
@@ -101,18 +107,23 @@ def _nums(v: Any, n: Optional[int] = None) -> bool:
 _PACK_CACHE: dict[tuple[str, int, int], dict] = {}
 _CACHE_LOCK = threading.Lock()
 
+# 檢查壞模型包時可能冒出來的其他例外（太深的巢狀、轉不成浮點數的數、型別不對…）：一律當成「格式不對」，
+# 不讓它漏出去拖垮整份模型清單（規格 2.5：任何一項檢查不過 → 回到規則並記事件）。
+_BAD_PACK_ERRORS = (RecursionError, OverflowError, TypeError, ValueError, KeyError, IndexError, AttributeError)
+
 
 def load_pack(source: Path | str | dict) -> dict:
     """規格 2.5 的全部載入檢查；任何一項不過 → ModelLoadError（帶代碼）。通過時回傳模型包內容（請當成唯讀）。
+    除了 ModelLoadError 不會丟別的例外（壞掉的內容一律是代碼 "format"）。
     給檔案路徑時依（路徑、大小、修改時間）快取：模型倉庫裡的檔寫入後不再修改。"""
     if isinstance(source, dict):
         try:
             size = len(json.dumps(source, ensure_ascii=False).encode("utf-8"))
-        except (TypeError, ValueError) as e:
-            raise ModelLoadError("format", f"模型包不是 JSON：{e}") from None
+        except _BAD_PACK_ERRORS as e:
+            raise ModelLoadError("format", f"模型包不是 JSON：{type(e).__name__}") from None
         if size > MAX_BYTES:
             raise ModelLoadError("size", f"模型包超過 {MAX_BYTES} 位元組")
-        _check(source)
+        _check_safely(source)
         return source
     path = Path(source)
     try:
@@ -130,12 +141,24 @@ def load_pack(source: Path | str | dict) -> dict:
         pack = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as e:
         raise ModelLoadError("io", f"讀不到模型包：{type(e).__name__}") from None
-    _check(pack)
+    except RecursionError:
+        raise ModelLoadError("format", "模型包的巢狀太深") from None
+    _check_safely(pack)
     with _CACHE_LOCK:
         if len(_PACK_CACHE) > 256:
             _PACK_CACHE.clear()
         _PACK_CACHE[key] = pack
     return pack
+
+
+def _check_safely(pack: Any) -> None:
+    """_check()，但其他例外（太深、太大的數…）一律換成 ModelLoadError("format")。"""
+    try:
+        _check(pack)
+    except ModelLoadError:
+        raise
+    except _BAD_PACK_ERRORS as e:
+        raise ModelLoadError("format", f"模型包的內容不對：{type(e).__name__}") from None
 
 
 def _check(pack: Any) -> None:
@@ -340,10 +363,17 @@ class ActiveModel:
 def active_model(pack: dict, group: str, tau: Optional[float] = None) -> ActiveModel:
     """把通過檢查的模型包變成「在 group 生效」的模型；tau 預設用模型包裡的 tau（active.json 可以另外指定）。"""
     pack = load_pack(pack)
-    t = float(pack["tau"] if tau is None else tau)
+    raw = pack["tau"] if tau is None else tau
+    if not _is_num(raw):  # 清單或釘選裡的 tau 是字串、清單、布林… → 這一項不能用（不是整份清單出錯）
+        raise ModelLoadError("format", "門檻 tau 必須是數字")
+    try:
+        t = float(raw)
+        compiled = _compile(pack)
+    except _BAD_PACK_ERRORS as e:
+        raise ModelLoadError("format", f"模型包的數值不對：{type(e).__name__}") from None
     if not math.isfinite(t) or not 0.0 <= t <= 1.0:
         raise ModelLoadError("format", "門檻 tau 必須介於 0 與 1")
-    return ActiveModel(slot=pack["slot"], group=str(group), id=pack["id"], sha256=pack["sha256"], tau=t, pack=pack, compiled=_compile(pack))
+    return ActiveModel(slot=pack["slot"], group=str(group), id=pack["id"], sha256=pack["sha256"], tau=t, pack=pack, compiled=compiled)
 
 
 @dataclass(frozen=True)
@@ -416,7 +446,7 @@ def load_models_file(path: str | Path | None, *, on_error: Optional[ErrorFn] = N
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as e:
         raise ValueError(f"讀不到模型清單 {p.name}：{type(e).__name__}") from None
-    if not isinstance(data, dict) or data.get("format") != ACTIVE_FORMAT:
+    if not isinstance(data, dict) or data.get("format") != ACTIVE_FORMAT or not isinstance(data.get("slots") or {}, dict):
         raise ValueError(f"模型清單 {p.name} 不是 {ACTIVE_FORMAT} 格式")
     out: list[ActiveModel] = []
     for slot, by_group in sorted((data.get("slots") or {}).items()):
@@ -425,12 +455,14 @@ def load_models_file(path: str | Path | None, *, on_error: Optional[ErrorFn] = N
         for group, entry in sorted(by_group.items()):
             if not isinstance(entry, dict) or entry.get("state") not in ACTIVE_STATES:
                 continue
-            rel = entry.get("path")
-            file = (p.parent / str(rel)) if rel else (p.parent.parent / "models" / slot / str(entry.get("model")) / "model.json")
             try:
+                rel = entry.get("path")
+                file = (p.parent / str(rel)) if rel else (p.parent.parent / "models" / slot / str(entry.get("model")) / "model.json")
                 out.append(_entry_model(slot, group, entry, file))
             except ModelLoadError as e:
                 report(slot, group, e.code)
+            except Exception:  # noqa: BLE001  一項壞掉絕不能拖垮整份清單：略過這一項、照樣記事件
+                report(slot, group, "format")
     return ModelSet(tuple(out))
 
 
@@ -441,7 +473,9 @@ def model_set_from_pins(pins: Optional[dict], models_root: Path, *, skip: Option
     （學習系統用它濾掉停用、暫停、過期）。載入檢查不過 → 略過並呼叫 on_error。"""
     report = on_error or _stderr_error
     out: list[ActiveModel] = []
-    for slot, by_group in sorted((pins or {}).items()):
+    if not isinstance(pins, dict):  # job.json 被手改成別的型別：等於沒有釘任何模型
+        return EMPTY_MODELS
+    for slot, by_group in sorted(pins.items()):
         if not isinstance(by_group, dict):
             continue
         for group, entry in sorted(by_group.items()):
@@ -454,5 +488,7 @@ def model_set_from_pins(pins: Optional[dict], models_root: Path, *, skip: Option
                 out.append(_entry_model(slot, group, entry, Path(models_root) / slot / mid / "model.json"))
             except ModelLoadError as e:
                 report(slot, group, e.code)
+            except Exception:  # noqa: BLE001  一項壞掉絕不能拖垮整組：略過這一項、照樣記事件
+                report(slot, group, "format")
     return ModelSet(tuple(out))
 

@@ -162,3 +162,84 @@ def test_child_refuses_a_folder_that_is_not_a_copy(job):
     r = subprocess.run([sys.executable, "-m", "mortise.learn.rerun", str(job)], capture_output=True, text=True, timeout=120)
     assert r.returncode == 2
     assert _tree_hash(job) == before
+
+
+# ---------------------------------------------------------------- 審查 F1：刪除或撤回之後，學習資料夾裡不能留下複本
+
+
+def _hits(folder: Path, needles: list[str]) -> list[str]:
+    """整個資料夾裡（檔名與內容）找得到任何一個字串的檔。"""
+    out = []
+    for p in folder.rglob("*"):
+        if any(n in p.name for n in needles):
+            out.append(str(p.relative_to(folder)))
+        elif p.is_file() and any(n.encode() in p.read_bytes() for n in needles):
+            out.append(str(p.relative_to(folder)))
+    return out
+
+
+def _doc_id(job: Path) -> str:
+    return json.loads((job / "artifacts" / "s1" / "source_doc.json").read_text(encoding="utf-8"))["doc_id"]
+
+
+def test_forget_job_removes_rerun_copies_in_the_learn_folder(job, monkeypatch):
+    """規格 3.6：複本放在 runs/<夜間 id>/rerun/<雜湊>/。刪除工作（ledger.forget_job）之後，
+    整個學習資料夾搜尋工作 id 與 doc_id 前 16 碼要零筆（規格 3.5、4.2 第 10 步）——複本裡有原檔與 doc_id。"""
+    from mortise.learn import ledger, paths
+
+    monkeypatch.setattr(RR.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", ""))
+    other = job.parent / "20261207-0f0f0f0f0f0f"  # 另一份工作的複本不能被誤刪
+    import shutil
+
+    shutil.copytree(job, other)
+    a = RR.rerun(job, out_root=paths.runs_dir() / "n1" / "rerun", pins={})
+    b = RR.rerun(job, out_root=paths.runs_dir() / "n2" / "rerun", pins={"s5.bold": {}})
+    c = RR.rerun(other, out_root=paths.runs_dir() / "n1" / "rerun", pins={})
+    assert a.dir.is_dir() and b.dir.is_dir() and c.dir.is_dir()
+    needles = [job.name, _doc_id(job)[:16]]
+    assert _hits(paths.root(), needles)  # 複本裡確實有 doc_id（不然這個測試量不到東西）
+    ledger.forget_job(job.name, _doc_id(job))
+    assert not a.dir.exists() and not b.dir.exists()
+    assert c.dir.is_dir()  # 別的工作的複本留著
+    shutil.rmtree(c.dir)  # 另一份工作是同一份檔案（doc_id 相同）：拿掉它再搜
+    assert _hits(paths.root(), needles) == []
+
+
+def test_rerun_drops_the_copy_when_the_job_dies_while_running(job, tmp_path, monkeypatch):
+    """子程序跑到一半，工作被刪除（寫了墓碑）或撤回：跑完不回 ok，複本刪掉。"""
+    from mortise.learn import paths
+
+    def die_meanwhile(cmd, **k):
+        tombstones.add(job.name, None, "delete")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(RR.subprocess, "run", die_meanwhile)
+    out = paths.runs_dir() / "n1" / "rerun"
+    res = RR.rerun(job, out_root=out, pins={})
+    assert not res.ok and res.reason == "tombstone" and res.dir is None
+    assert not out.exists() or list(out.iterdir()) == []
+
+
+def test_rerun_drops_the_copy_when_the_job_dies_during_a_timeout(job, monkeypatch):
+    from mortise.learn import paths
+
+    def die_then_timeout(cmd, timeout=None, **k):
+        tombstones.add(job.name, None, "withdraw")
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(RR.subprocess, "run", die_then_timeout)
+    out = paths.runs_dir() / "n1" / "rerun"
+    res = RR.rerun(job, out_root=out, pins={}, timeout_s=1)
+    assert not res.ok and res.reason == "tombstone" and res.dir is None
+    assert not out.exists() or list(out.iterdir()) == []
+
+
+def test_copy_carries_only_a_salted_marker(job, tmp_path, monkeypatch):
+    """複本裡標記「這是哪份工作的複本」只用加鹽的雜湊（刪除時找得到；檔名與內容都沒有工作 id）。"""
+    from mortise.learn import paths
+
+    monkeypatch.setattr(RR.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", ""))
+    res = RR.rerun(job, out_root=tmp_path / "out", pins={})
+    marker = json.loads((res.dir / RR.MARKER).read_text(encoding="utf-8"))
+    assert marker == {"job_hash": paths.salted(job.name)}
+    assert _hits(res.dir, [job.name]) == []

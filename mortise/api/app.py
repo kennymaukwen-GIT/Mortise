@@ -88,7 +88,7 @@ from ..verify.lines import CODES as LINE_CODES
 from . import owner
 from .feedback_api import router as feedback_router
 from .files_api import router as files_router
-from .jobs import JobManager, JobNotFinished, format_scores, job_outputs
+from .jobs import DeleteIncomplete, JobManager, JobNotFinished, format_scores, job_outputs
 from .learn_api import router as learn_router
 
 CFG = Config.load()
@@ -1101,8 +1101,16 @@ def _attachment(name: str) -> str:
 
 @app.delete("/api/jobs/{job_id}", status_code=204)
 def delete_job(job_id: str) -> Response:
-    _job(job_id)
-    JOBS.delete(job_id)
+    # 之前的刪除沒做完（對外已經當作不存在，但資料夾還在）的工作也接受：再刪一次就是重試
+    if not JOBS.deletable(job_id):
+        raise HTTPException(404, "找不到這份工作（可能已過保留期限而刪除）。")
+    try:
+        JOBS.delete(job_id)
+    except DeleteIncomplete:
+        # 審查 F2：學習紀錄、花費帳本或回饋資料清不掉（例如磁碟滿了）時不可以回「刪好了」。
+        # 檔案已經不會再顯示；網頁的 deleteSoon 看到不是 404 會每 3 秒再試，伺服器每隔幾小時也會自己再試。
+        raise HTTPException(503, "刪除還沒做完：從這份檔案記下的學習紀錄或回饋資料還清不掉（可能是磁碟滿了）。檔案已經不會再顯示，請稍後再試一次。",
+                            headers={"Retry-After": "30"})
     return Response(status_code=204)
 
 

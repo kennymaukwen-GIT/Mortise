@@ -281,3 +281,104 @@ def test_model_error_is_reported_once_per_job(jm, caplog):
     got = [e for e in ev.flush() if e["kind"] == "model_error"]
     assert [e["job"] for e in got] == ["20261207-aaaaaaaaaaaa", "20261207-bbbbbbbbbbbb"]
     assert len([r for r in caplog.records if "s5.bold" in r.getMessage()]) == 1
+
+
+# ---------------------------------------------------------------- 審查 F2：清學習紀錄失敗時，不可以當作刪除成功
+
+
+def _disk_full(*_a, **_k):
+    import errno
+
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize("where", ["tombstone", "rewrite", "costs", "dataset"])
+def test_delete_that_cannot_forget_keeps_the_job_and_can_be_retried(jm, monkeypatch, where):
+    """墓碑寫不進去、帳本改寫失敗、花費帳本改不了、回饋資料庫刪不掉（例如磁碟滿了）：
+    delete() 丟 DeleteIncomplete、工作資料夾留著（doc_id 才算得出來）、對外仍當作不存在；問題排除後再刪一次就乾淨了。"""
+    job = jm.create(FIX, "slide_basic.pdf", Intent(outputs=[OutputFormat.PPTX]), consent={"learn": True, "keep_copy": True})
+    assert _wait(jm, job)["status"] == "done"
+    doc_id = Store(jm.root / job).load("s1/source_doc", SourceDoc).doc_id
+    assert ledger.append("decisions", _decision(job, doc_id)) is True
+    jm.save_feedback(job, {"rating": 4, "page": 1})
+    target = {"tombstone": (tombstones, "add"), "rewrite": (ledger, "_rewrite_without"),
+              "costs": (type(jm.cost_ledger()), "mark_deleted"), "dataset": (J.JobManager, "forget_dataset")}[where]
+    with monkeypatch.context() as mp:
+        mp.setattr(*target, _disk_full)
+        with pytest.raises(J.DeleteIncomplete):
+            jm.delete(job)
+    assert (jm.root / job / "job.json").exists()  # 資料夾還在：之後還算得出 doc_id、還能重做
+    assert not jm.exists(job) and jm.deletable(job)  # 對外已經當作刪除了，但可以再送一次刪除
+    if where in ("tombstone", "rewrite"):
+        assert not tombstones.is_dead(job)  # 墓碑是最後一步：沒做完就沒有墓碑，不會留下「有墓碑、帳本列卻還在」
+    jm.delete(job)  # 問題排除後重試
+    assert tombstones.is_dead(job) and not (jm.root / job).exists() and not jm.deletable(job)
+    assert _hits(paths.root(), [job, doc_id[:16]]) == []
+    assert list((jm.feedback_root / "samples").glob(f"{job}__*")) == []
+
+
+def test_failed_delete_of_a_running_job_does_not_remove_the_folder_when_it_stops(jm, monkeypatch):
+    """跑到一半刪除、清帳本失敗：流水線停下來時（_run 的 finally）不可以把資料夾刪掉——不然就沒有人能再清帳本了。"""
+    started, release = threading.Event(), threading.Event()
+    orig = J.JobPipeline._cached
+
+    def slow_cached(self, stage, name, cls, key, fn, page=None):
+        if stage == 2:
+            started.set()
+            release.wait(30)
+        return orig(self, stage, name, cls, key, fn, page)
+
+    monkeypatch.setattr(J.JobPipeline, "_cached", slow_cached)
+    ev = _Events(jm)
+    job = jm.create(FIX, "slide_basic.pdf", Intent(outputs=[OutputFormat.PPTX]), consent={"learn": True})
+    assert started.wait(60)
+    with monkeypatch.context() as mp:
+        mp.setattr(tombstones, "add", _disk_full)
+        with pytest.raises(J.DeleteIncomplete):
+            jm.delete(job)
+    release.set()
+    t0 = time.time()
+    while job in jm.running and time.time() - t0 < 60:
+        time.sleep(0.05)
+    assert job not in jm.running
+    assert (jm.root / job / "job.json").exists()
+    assert not [e for e in ev.flush() if e["kind"] == "job_done" and e["job"] == job]  # 被要求刪除的工作不發「跑完」
+    jm.delete(job)
+    assert tombstones.is_dead(job) and not (jm.root / job).exists()
+
+
+def test_purge_retries_unfinished_deletes(jm, monkeypatch):
+    """沒有人再送刪除（瀏覽器關了）：每隔幾小時的 purge_expired 會再試一次，成功就刪乾淨。"""
+    job = jm.create(FIX, "slide_basic.pdf", Intent(outputs=[OutputFormat.PPTX]), consent={"learn": True})
+    assert _wait(jm, job)["status"] == "done"
+    with monkeypatch.context() as mp:
+        mp.setattr(tombstones, "add", _disk_full)
+        with pytest.raises(J.DeleteIncomplete):
+            jm.delete(job)
+        assert jm.purge_expired() == [] and (jm.root / job).exists()  # 還是寫不進去：留著，下次再試
+    assert jm.purge_expired() == [job]
+    assert tombstones.is_dead(job) and not (jm.root / job).exists()
+
+
+def test_delete_api_returns_503_until_it_is_really_done(tmp_path_factory, monkeypatch):
+    os.environ["MORTISE_JOBS"] = str(tmp_path_factory.mktemp("jobs"))
+    import mortise.api.app as appmod
+    from fastapi.testclient import TestClient
+
+    importlib.reload(appmod)
+    c = TestClient(appmod.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8000")
+    with FIX.open("rb") as f:
+        r = c.post("/api/jobs", files={"file": ("slide_basic.pdf", f, "application/pdf")}, data={"outputs": "pptx", "learn": "true"})
+    job = r.json()["job_id"]
+    t0 = time.time()
+    while c.get(f"/api/jobs/{job}").json()["status"] not in ("done", "failed") and time.time() - t0 < 240:
+        time.sleep(0.3)
+    with monkeypatch.context() as mp:
+        mp.setattr(tombstones, "add", _disk_full)
+        r = c.delete(f"/api/jobs/{job}")
+    assert r.status_code == 503 and "Retry-After" in r.headers  # 網頁的 deleteSoon 看到非 404 會每 3 秒再試
+    assert c.get(f"/api/jobs/{job}").status_code == 404  # 對使用者來說已經刪了
+    assert not tombstones.is_dead(job)
+    assert c.delete(f"/api/jobs/{job}").status_code == 204  # 重試成功
+    assert tombstones.is_dead(job)
+    assert c.delete(f"/api/jobs/{job}").status_code == 404

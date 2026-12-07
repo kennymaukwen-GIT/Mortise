@@ -904,15 +904,26 @@ def read_bundle(path: Path) -> Bundle:
 
 
 def apply_feedback(pipe: Any, fb: Feedback | list[Feedback]) -> FidelityReport:
-    """把回饋中的修正單送進 Pipeline 重跑（已加入過的同 id 修正單不重複加入）。"""
+    """把回饋中的修正單送進 Pipeline 重跑（已加入過的同 id 修正單不重複加入）。
+    只收來源是使用者的修正單（parse_feedback 沒寫來源時預設就是使用者）；寫明是 AI、驗證等其他來源的不改成使用者、
+    略過並記一筆警告：不然它會被當成你的修正上鎖，繞過「②到⑤只收使用者修正」的檢查（審查 F7）。"""
     fbs = fb if isinstance(fb, list) else [fb]
     have = {c.id for c in pipe.corrections}
     new = []
+    skipped = 0
     for f in fbs:
         for c in f.corrections:
-            if c.id not in have:
-                new.append(c.model_copy(update={"source": CorrectionSource.USER}))
-                have.add(c.id)
+            if c.id in have:
+                continue
+            if c.source != CorrectionSource.USER:
+                skipped += 1
+                continue
+            new.append(c)
+            have.add(c.id)
+    if skipped:
+        import logging
+
+        logging.getLogger(__name__).warning("回饋裡有 %d 張不是使用者的修正單，已略過（不當成你的修正）。", skipped)
     if new:
         pipe.add_corrections(new)
     return pipe.run()

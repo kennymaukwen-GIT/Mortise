@@ -352,3 +352,19 @@ def test_eval_main_defaults_pipeline_ai_off(tmp_path, monkeypatch):
     monkeypatch.setenv("MORTISE_PIPELINE_AI", "replay")
     assert main(["scorecard", "compare", p, p]) == 0
     assert os.environ["MORTISE_PIPELINE_AI"] == "replay"
+
+
+def test_unregistered_content_metric_is_still_compared(tmp_path):
+    """審查 F9：成績單裡出現沒登記在指標表的內容指標（例如新加的指標忘了登記），--exact 照樣要比，不同就算不同；
+    計時指標（登記的看單位、沒登記的看名稱，例如 quad_ms、xxx_seconds）照樣不比。"""
+    a = _card(BASE, _fp())
+    a = _set(a, "a.pdf|photo", "new_metric", 0.5)
+    a = _set(a, "a.pdf|photo", "render_seconds", 1.0)
+    b = _set(a, "a.pdf|photo", "new_metric", 0.6)
+    b = _set(b, "a.pdf|photo", "render_seconds", 9.0)
+    assert "new_metric" not in S.CONTENT_METRICS
+    res = S.compare(a, b, exact=True)["exact"]
+    assert not res["ok"] and [(d["metric"], d["kind"]) for d in res["differences"]] == [("new_metric", "changed")]
+    assert "render_seconds" in res["not_compared"] and "new_metric" not in res["not_compared"]
+    assert _cli(tmp_path, a, b, "--exact") == 1
+    assert S.is_timing_metric("quad_ms") and S.is_timing_metric("seconds_per_page") and not S.is_timing_metric("page_cer")

@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import secrets
@@ -35,6 +36,8 @@ try:  # macOS 與 Linux 都有；沒有的平台只剩同一個程序內的執�
     import fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
+
+log = logging.getLogger(__name__)
 
 # 價格表（美元／每百萬 token）。2026-12-07 依 claude-api 技能查證：
 #   claude-opus-5-5：輸入 4、輸出 20、快取讀取 0.20；快取寫入是輸入價的 1.25 倍（5 分鐘）或 2 倍（1 小時）。
@@ -166,6 +169,11 @@ def usage_cost(usage: list[Usage], prices: Optional[dict] = None, cfg: Optional[
     return total / 1e6
 
 
+def empty_usage(usage: Optional[list[Usage]]) -> bool:
+    """沒有用量，或每一段的輸入、輸出、快取寫入、快取讀取全是 0（供應商沒有回用量）。這種結算不可以記成 0 元。"""
+    return not any(max(0, u.input) + max(0, u.output) + max(0, u.cache_write) + max(0, u.cache_read) > 0 for u in usage or [])
+
+
 def image_tokens(png: Optional[bytes]) -> int:
     """一張 PNG 大約算多少 token（寬×高÷750，上限 IMAGE_TOKENS_MAX）。讀不出尺寸就用上限。"""
     if not png:
@@ -209,6 +217,9 @@ class CostLedger:
     lock 為 None 時用 path 旁邊的 costs.lock。檔案與資料夾第一次寫入時才建立。執行緒安全；
     不同程序、同一個程序裡的不同帳本物件，只要指向同一個鎖檔，就互相排斥。
     now：取得目前時間的函式（測試用來模擬換日、換月）。
+    single_job=True：這本帳只屬於一份工作（單次指令列的 <工作>/ai/costs.jsonl）：每份文件的上限加總整本帳，
+    不看列上記的工作編號（工作資料夾改名或搬家後編號跟著變，累計也照樣接著算）。
+    結算列寫不進檔案（磁碟滿了、權限被改）時不丟例外：先留在記憶體裡照樣算進累計，下次預扣或結算時再補寫。
     """
 
     def __init__(
@@ -220,9 +231,11 @@ class CostLedger:
         monthly: bool = False,
         lock_wait_s: float = PIPELINE_LOCK_WAIT_S,
         now: Optional[Callable[[], datetime]] = None,
+        single_job: bool = False,
     ) -> None:
         self.path = Path(path) if path is not None else None
         self.monthly = bool(monthly)
+        self.single_job = bool(single_job)
         if lock is None and self.path is not None:
             lock = self.path.parent / "costs.lock"
         self.lock = Path(lock) if lock is not None else None
@@ -233,6 +246,7 @@ class CostLedger:
         self._mem: list[dict] = []
         self._cache: dict[Path, tuple[int, int, list[dict]]] = {}  # 檔案 →（inode、讀到的位置、列）
         self._settled: set[str] = set()
+        self._pending: list[tuple[dict, Optional[str]]] = []  # 寫不進檔案的結算列（列, 月份依據的時間），下次再補寫
 
     # ---------- 鎖 ----------
     @contextmanager
@@ -333,7 +347,18 @@ class CostLedger:
         out: list[dict] = []
         for f in self._files(since):
             out.extend(self._read(f))
+        out.extend(row for row, _ in self._pending)  # 還沒補寫進檔案的結算列照樣算
         return out
+
+    def _flush_pending(self) -> None:
+        """補寫之前寫不進去的結算列（呼叫端要拿著鎖）。又失敗就留著下次再試，不丟例外。"""
+        while self._pending:
+            row, month_t = self._pending[0]
+            try:
+                self._append(row, month_t=month_t)
+            except OSError:
+                return
+            self._pending.pop(0)
 
     def _append(self, row: dict, month_t: Optional[str] = None) -> None:
         """附加一列。month_t：決定寫進哪個月檔的時間（結算列用預扣那一刻，跟預扣列放在同一個檔）。"""
@@ -407,7 +432,10 @@ class CostLedger:
         day = _iso(now.replace(hour=0, minute=0, second=0, microsecond=0))
         month = _iso(now.replace(day=1, hour=0, minute=0, second=0, microsecond=0))
         if lim.per_document_usd is not None:
-            if self._sum(rows, job=job, scope=lim.scope, origin=None, since=None, exact_job=True) + usd > lim.per_document_usd:
+            # 只屬於一份工作的帳本：整本都是這份工作的錢（不看列上的工作編號，資料夾改名也不會歸零）
+            spent = (self._sum(rows, job=None, scope=lim.scope, origin=None, since=None) if self.single_job
+                     else self._sum(rows, job=job, scope=lim.scope, origin=None, since=None, exact_job=True))
+            if spent + usd > lim.per_document_usd:
                 return "per_document"
         if lim.monthly_usd is not None and self._sum(rows, job=None, scope=lim.scope, origin=None, since=month) + usd > lim.monthly_usd:
             return "monthly"
@@ -430,6 +458,7 @@ class CostLedger:
             with self._locked(self.lock_wait_s) as ok:
                 if not ok:
                     return Reservation(False, "", usd, "lock_busy", purpose, job, origin, model, t)
+                self._flush_pending()
                 # 每月、每日的上限只要讀這個月的檔；每份文件的上限要看這份工作所有月份的帳
                 # （工作最多留 30 天，往回讀到兩個月前的月初就夠）
                 start = now - timedelta(days=62) if self.limits.per_document_usd is not None else now
@@ -445,26 +474,44 @@ class CostLedger:
             return Reservation(False, "", usd, "io_error", purpose, job, origin, model, t)
 
     def settle(self, r: Reservation, usage: Optional[list[Usage]], *, bill: str, prices: Optional[dict] = None, cfg: Optional[dict] = None) -> float:
-        """結算一筆預扣。bill："usage" 以實際用量算（備援各段各用自己模型的價格；沒有用量就照預扣算）；
+        """結算一筆預扣。bill："usage" 以實際用量算（備援各段各用自己模型的價格）；
         "reserved" 以預扣金額結算（逾時、連線錯誤：假設伺服器已經算錢）；"none" 記 0（確定沒有送出或沒有計費）。
-        等鎖最多 5 秒，等不到也照樣寫。回傳結算金額。"""
+        說是照用量、卻沒有用量或各段的 token 全是 0（供應商沒回用量）：不可以記成 0 元，改照預扣金額結算，
+        列上記 bill="reserved"、reason="empty_usage"。
+        等鎖最多 5 秒，等不到也照樣寫。寫不進檔案也不丟例外（留在記憶體、下次補寫）：付了錢的回答照樣用。回傳結算金額。"""
         if bill not in BILLS:
             raise ValueError(f"不認得的結算方式：{bill}")
         if not r.ok:
             return 0.0
+        reason = None
+        if bill == "usage" and empty_usage(usage):
+            bill, reason = "reserved", "empty_usage"
         if bill == "usage":
-            usd = usage_cost(usage, prices, cfg) if usage else r.usd
+            usd = usage_cost(usage or [], prices, cfg)
         elif bill == "reserved":
             usd = r.usd
         else:
             usd = 0.0
         model = next((u.model for u in reversed(usage or []) if u.model), r.model)
-        row = self._row("settle", r.id, _iso(self._now()), r.purpose, r.job, r.origin, model, usd, usage=usage if bill == "usage" else None, bill=bill)
-        with self._locked(SETTLE_WAIT_S):  # 等不到鎖也照樣寫：一次 O_APPEND 寫一整列，不會跟別人的列交錯
-            if r.id in self._settled:
-                return 0.0
-            self._settled.add(r.id)
-            self._append(row, month_t=r.t or None)
+        row = self._row("settle", r.id, _iso(self._now()), r.purpose, r.job, r.origin, model, usd, usage=usage if bill == "usage" else None, bill=bill, reason=reason)
+        queued = False
+        try:
+            with self._locked(SETTLE_WAIT_S):  # 等不到鎖也照樣寫：一次 O_APPEND 寫一整列，不會跟別人的列交錯
+                if r.id in self._settled:
+                    return 0.0
+                self._settled.add(r.id)
+                self._pending.append((row, r.t or None))
+                queued = True
+                self._flush_pending()  # 寫不進去的留在 _pending，不丟例外
+        except OSError:  # 連鎖檔都開不了（磁碟滿了、權限被改）：不拿檔案鎖，結算列先留在記憶體
+            if not queued:
+                with self._tlock:
+                    if r.id in self._settled:
+                        return 0.0
+                    self._settled.add(r.id)
+                    self._pending.append((row, r.t or None))
+        if self._pending:
+            log.warning("花費帳本寫不進去，%d 筆結算先記在記憶體，下次預扣或結算時再補寫。", len(self._pending))
         return usd
 
     def mark_deleted(self, job: str) -> int:
@@ -472,6 +519,10 @@ class CostLedger:
         金額保留，每月的總額才算得對。回傳改了幾列。"""
         n = 0
         with self._locked(None):
+            for row, _ in self._pending:  # 還沒補寫進檔案的結算列也一樣改（補寫時不可以再寫出工作編號）
+                if row.get("job") == job:
+                    row["job"] = "deleted"
+                    n += 1
             if self.path is None:
                 for row in self._mem:
                     if row.get("job") == job:

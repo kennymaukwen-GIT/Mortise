@@ -181,3 +181,31 @@ def test_evaluate_is_pure_and_matches_choose():
 @pytest.mark.parametrize("unit,page", [("p001-t-ab#0", 0), ("p012-tb-x#3", 11), ("weird", None)])
 def test_page_of(unit, page):
     assert R.page_of(unit) == page
+
+
+def test_huge_int_feature_is_missing_not_crash():
+    """特徵值是大到轉不成浮點數的整數：當缺值，Collector.rows() 不丟例外（審查 F8）。"""
+    assert S._number(10 ** 400) is None and R._num(-(10 ** 400)) is None
+    assert S.vectorize("s5.bold", row(chars=10 ** 400))[S.columns("s5.bold").index("chars")] == 0.0
+    with R.collecting(models(), {0: "screenshot"}) as col:
+        d = R.choose("s5.bold", "p001-t-x#0", "screenshot", [row(stroke_ratio=0.2, chars=10 ** 400)], LABELS, 0, 0.7)
+        R.commit(d)
+        R.note("s7.page_format", "p001", {"pdf": 10 ** 400, "docx_flow": 0.5})
+        rows = col.rows()
+    dec = [r for r in rows if r["type"] == "decision"][0]
+    assert dec["rows"][0]["chars"] is None and dec["rows"][0]["stroke_ratio"] == 0.2
+    assert [r["values"] for r in rows if r["type"] == "note"] == [{"docx_flow": 0.5}]
+
+
+@pytest.mark.parametrize("tau", [None, "high", float("nan")])
+def test_broken_hand_built_model_keeps_features(tau):
+    """手造的模型（繞過載入檢查）tau 壞掉：回到規則、記 model_error，而且特徵列與候選照樣留著（審查 F10）。"""
+    p = stroke_pack()
+    am = M.ActiveModel("s5.bold", "screenshot", p["id"], p["sha256"], tau, p, M._compile(p))  # type: ignore[arg-type]
+    r = [row(stroke_ratio=0.2)]
+    d = R.evaluate(am, "s5.bold", "p001-t-x#0", "screenshot", r, LABELS, 0, 0.7)
+    assert d.by == "rule" and d.choice == 0 and (d.error or "").startswith("model_error:")
+    assert d.rows == r and d.candidates == LABELS
+    # 最外層的保險（組 Decision 本身出錯）也保留特徵
+    d2 = R._fallback("s5.bold", "u#0", "screenshot", r, LABELS, 1, 0.5, RuntimeError("x"))
+    assert d2.rows == r and d2.candidates == LABELS and d2.choice == 1 and d2.error == "model_error:RuntimeError"

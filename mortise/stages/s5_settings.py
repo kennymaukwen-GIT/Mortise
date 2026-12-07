@@ -1571,6 +1571,10 @@ def _apply_corrections(doc: StyledDoc, corrections: list[Correction], subs: dict
                         head = p.runs[0] if p.runs else None
                         if head is not None:
                             paragraphs[i] = p.model_copy(update={"runs": [head.model_copy(update={"text": str(c.new_value)})], "text_locked": True})
+                            # 整段只剩第一段字的樣式：其他段字的判斷結果不在產物裡了，追蹤不可以再把它們當成寫進去的值
+                            for u in units_of.get(p.id, ()):
+                                decide.supersede("s5.bold", u, BINARY_LABELS[1] if head.bold else BINARY_LABELS[0])
+                                decide.supersede("s5.font", u, head.font.family.value)
                         continue
                     flag = _as_bool(c.new_value) if c.field in ("bold", "italic") else None
                     if c.field in ("bold", "italic") and flag is None:

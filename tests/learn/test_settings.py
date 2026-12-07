@@ -67,10 +67,22 @@ def test_root_is_read_at_call_time_and_not_created(tmp_path, monkeypatch):
 def test_ensure_creates_private_dirs(learn_dir):
     base = paths.ensure()
     assert base == learn_dir
+    assert (learn_dir.stat().st_mode & 0o077) == 0  # 根本身也只給自己（審查 F7：原本是 0755）
     for name in ("ledger", "costs", "groups", "registry", "models", "state", "locks"):
         d = learn_dir / name
         assert d.is_dir()
         assert (d.stat().st_mode & 0o077) == 0, name
+
+
+def test_ensure_does_not_tighten_an_existing_root(tmp_path, monkeypatch):
+    """使用者自己建好、自己設權限的資料夾（MORTISE_LEARN 指過去）不去改它；只管新建的。"""
+    d = tmp_path / "mine"
+    d.mkdir(mode=0o750)
+    d.chmod(0o750)
+    monkeypatch.setenv(paths.ENV, str(d))
+    paths.ensure()
+    assert (d.stat().st_mode & 0o777) == 0o750
+    assert ((d / "ledger").stat().st_mode & 0o077) == 0
 
 
 def test_named_files(learn_dir):

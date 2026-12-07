@@ -124,3 +124,24 @@ def test_decide_key_only_when_a_model_applies():
     assert decide_key(m, 7, ["screenshot"]) == ""
     k = decide_key(m, 5, ["photo", "screenshot"])
     assert len(k) == 16 and k == decide_key(m, 5, {"screenshot"})
+
+
+def test_apply_feedback_does_not_relabel_non_user_corrections(tmp_path, monkeypatch, caplog):
+    """審查 F7：回饋檔裡寫明不是使用者的修正單（例如 AI 的⑤修正），apply_feedback 不可以把它改成使用者的來源送進流水線
+    （那會繞過「②到⑤只收使用者修正」、被當成你的修正上鎖）。使用者的照收；其他略過並記一筆警告。"""
+    import logging
+
+    from mortise.eval import feedback as F
+
+    pipe = Pipeline(tmp_path / "job", Config.load())
+    monkeypatch.setattr(pipe, "run", lambda *a, **k: "ran")
+    ok = user_correction(5, "bold", True, element_id="p001-tb-00000000", page_index=0)
+    fb = F.Feedback(sample="s", corrections=[ok, _bad(5, CorrectionSource.AI), _bad(6, CorrectionSource.VERIFY)])
+    caplog.set_level(logging.WARNING)
+    assert F.apply_feedback(pipe, fb) == "ran"
+    assert [(c.id, c.source) for c in pipe.corrections] == [(ok.id, CorrectionSource.USER)]
+    assert any("不是使用者的修正單" in r.getMessage() for r in caplog.records)
+    # parse_feedback 沒寫來源 → 預設使用者，照常收
+    fb2 = F.parse_feedback({"sample": "s", "corrections": [{"target_stage": 5, "page_index": 0, "element_id": "p001-tb-1", "field": "bold", "new_value": True}]})
+    F.apply_feedback(pipe, fb2)
+    assert len(pipe.corrections) == 2 and all(c.source == CorrectionSource.USER for c in pipe.corrections)

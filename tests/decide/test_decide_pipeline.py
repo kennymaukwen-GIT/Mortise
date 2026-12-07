@@ -146,8 +146,10 @@ def _output_paragraphs(styled: StyledDoc):
                 yield from cell.paragraphs
 
 
-def _check_consistency(job: Path) -> tuple[int, int]:
-    """每個量測單位恰好一列，而且 final 與輸出的 StyledRun 逐字一致。回傳（單位數, 比對過的字數）。"""
+def _check_consistency(job: Path, *, locked: dict | None = None) -> tuple[int, int]:
+    """每個量測單位恰好一列，而且 final 與輸出的 StyledRun 逐字一致。回傳（單位數, 比對過的字數）。
+    改過文字的段（text_locked）：整段只剩第一段字的樣式，這段的單位可以沒有列；有列的 final 必須等於那段字的樣式。
+    給了 locked 就把（這種段的單位數, 留下的列數）記進去。"""
     st = Store(job)
     doc = st.load("s1/source_doc", SourceDoc)
     els = [st.load(f"s3/page-{r.page_index + 1:03d}", ElementList) for r in doc.pages]
@@ -158,9 +160,24 @@ def _check_consistency(job: Path) -> tuple[int, int]:
     lines = {t.id: t for el in els for t in el.texts}
     pars = {p.id: p for pl in layout.pages for p in pl.paragraphs}
     seen: set[str] = set()
+    locked_units: set[str] = set()
     checked = 0
     for sp in _output_paragraphs(styled):
         p = pars[sp.id]
+        if sp.text_locked:
+            assert len(sp.runs) == 1
+            run = sp.runs[0]
+            for lid in p.line_ids:
+                for j, r in enumerate(lines[lid].runs):
+                    if r.font_size.source == Provenance.EXACT or not r.text.strip():
+                        continue
+                    unit = f"{lid}#{j}"
+                    locked_units.add(unit)
+                    for slot, shown in (("s5.bold", "true" if run.bold else "false"), ("s5.font", run.font.family.value)):
+                        row = dec.get((slot, unit))
+                        if row is not None:
+                            assert row["final"] >= 0 and row["candidates"][row["final"]] == shown, (slot, unit)
+            continue
         expected: list[tuple[str, str | None]] = []
         for i, lid in enumerate(p.line_ids):
             ln = lines[lid]
@@ -181,8 +198,11 @@ def _check_consistency(job: Path) -> tuple[int, int]:
             assert run.bold == (b["candidates"][b["final"]] == "true"), unit
             assert run.font.family.value == f["candidates"][f["final"]], unit
             checked += 1
-    assert {u for _, u in dec} == seen  # 每個單位恰好一列（兩個判斷點各一列），沒有多出來的
+    assert {u for _, u in dec} - locked_units == seen  # 每個單位恰好一列（兩個判斷點各一列），沒有多出來的
     assert all((s, u) in dec for u in seen for s in ("s5.bold", "s5.font"))
+    if locked is not None:
+        locked["units"] = len(locked_units)
+        locked["rows"] = sum(1 for (_, u) in dec if u in locked_units)
     return len(seen), checked
 
 
@@ -509,6 +529,55 @@ def test_bold_italic_corrections_apply_and_are_traced(plain, corrected, which):
         # 使用者的修正仍然算數：模型說是粗體的單位，使用者說不是 → 輸出照使用者
         assert any(r["model"]["choice"] == 1 for u in para_units for r in [dec[("s5.bold", u)]])
         assert any(r["by"] == "model" for r in others)
+
+
+def _chars_pack(threshold: float) -> dict:
+    """p(粗體) = sigmoid(字數 − threshold)、tau 0：字多的段字一律粗體。用來在同一段裡造出粗體不一的段字。"""
+    cols = list(S.columns("s5.bold"))
+    n = len(cols)
+    coef = [0.0] * n
+    coef[cols.index("chars")] = 1.0
+    return seal({
+        "format": M.FORMAT, "slot": "s5.bold", "schema": "1", "kind": "binary", "group": "screenshot", "features": cols,
+        "ranges": {"lo": [-1e6] * n, "hi": [1e6] * n, "margin": 0.1}, "algo": "logreg",
+        "logreg": {"mean": [0.0] * n, "scale": [1.0] * n, "coef": coef, "intercept": -threshold}, "gbdt": None,
+        "calibration": {"type": "none"}, "tau": 0.0,
+    })
+
+
+def test_text_correction_keeps_only_values_still_in_output(plain, tmp_path):
+    """審查 F2：⑤的改文字修正把整段換成一段字（沿用第一段字的樣式）。其他段字的判斷值已經不在產物裡，
+    不可以再以 rule／model 留在追蹤（會被當成「使用者沒改、等於確認」的錯答案）；與第一段字同樣式的照留。
+    改文字與改粗體一起送（兩種順序）：這段的每個單位都記成使用者的答案。"""
+    doc, specs, els, layout = _stage_inputs(plain["screenshot"])
+    target, cfg = None, None
+    for thr in (10.0, 5.0, 20.0, 3.0, 40.0):
+        cfg = _base_cfg().with_models(M.ModelSet((M.active_model(_chars_pack(thr), "screenshot"),)))
+        with R.collecting(cfg.models, {0: "screenshot"}):
+            sd = s5_settings.run(doc, specs, els, layout, cfg, [])
+        mixed = [p for pg in sd.pages for tb in pg.text_boxes for p in tb.paragraphs if len({r.bold for r in p.runs}) == 2]
+        if mixed:
+            target = mixed[0]
+            break
+    assert target is not None, "找不到粗體不一的段落"
+    units = _units_in(plain["screenshot"], {target.id})
+    assert len(units) >= 2
+    text = user_correction(5, "text", "synthetic replacement words", target.id, 0)
+    bold = user_correction(5, "bold", True, element_id=target.id, page_index=0)
+    for name, cs in (("text", [text]), ("text_bold", [text, bold]), ("bold_text", [bold, text])):
+        job = _copy(plain["screenshot"], tmp_path / name)
+        p = Pipeline(job, cfg)
+        p.add_corrections(cs)
+        p.run()
+        info: dict = {}
+        _check_consistency(job, locked=info)  # 留下的列，final 都等於產物裡這段字的樣式
+        assert info["units"] == len(units)
+        _, dec = _decisions(job)
+        if name == "text":
+            assert info["rows"] < 2 * len(units)  # 粗體與第一段字不同的單位，那一列被拿掉
+            assert any(("s5.bold", u) in dec for u in units)  # 與第一段字同樣式的照留
+        else:
+            assert all(dec[("s5.bold", u)]["by"] == "user" and dec[("s5.bold", u)]["user"] == "true" for u in units)
 
 
 # ---------------------------------------------------------------- 第 13 項

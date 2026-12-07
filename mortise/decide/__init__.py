@@ -8,17 +8,17 @@
 
   slots.py    判斷點登記表、特徵表、輸入分組
   model.py    模型包（mortise.model/2）的載入檢查、numpy 推論、範圍保護、模型組與判斷指紋
-  runtime.py  choose()、commit()、override()、note() 與追蹤收集器
+  runtime.py  choose()、commit()、override()、supersede()、note() 與追蹤收集器
   trace.py    追蹤旁檔（mortise.trace/2）
   s5_bold.py、s5_font.py  第一期的兩個判斷點
 """
 
 from .model import EMPTY_MODELS, ActiveModel, ModelLoadError, ModelSet, fingerprint, load_models_file
-from .runtime import Collector, Decision, choose, collecting, commit, evaluate, note, override
+from .runtime import Collector, Decision, choose, collecting, commit, evaluate, note, override, supersede
 from .slots import GROUP_OF_INPUT, GROUPS, SLOTS, group_of
 
 __all__ = [
     "EMPTY_MODELS", "ActiveModel", "ModelLoadError", "ModelSet", "fingerprint", "load_models_file",
-    "Collector", "Decision", "choose", "collecting", "commit", "evaluate", "note", "override",
+    "Collector", "Decision", "choose", "collecting", "commit", "evaluate", "note", "override", "supersede",
     "GROUP_OF_INPUT", "GROUPS", "SLOTS", "group_of",
 ]

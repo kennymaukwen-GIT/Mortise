@@ -89,14 +89,14 @@ def columns(slot: str) -> tuple[str, ...]:
 
 
 def _number(v: Any) -> Optional[float]:
-    """可以當特徵的數：布林轉 0／1；None、字串、非有限值一律當缺值。"""
+    """可以當特徵的數：布林轉 0／1；None、字串、非有限值（含大到轉不成浮點數的整數）一律當缺值。"""
     if type(v) is float:  # 最常見的情形先判斷（追蹤每頁上千個數）
         return v if math.isfinite(v) else None
     if v is None or isinstance(v, str):
         return None
     try:
         x = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return x if math.isfinite(x) else None
 

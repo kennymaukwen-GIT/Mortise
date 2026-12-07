@@ -294,14 +294,20 @@ class AnswerRow(_Strict):
 FORBIDDEN_KEYS = frozenset({"job", "job_id", "doc", "doc_id", "filename", "file", "path", "text", "comment", "content",
                             "name", "raw_name", "title", "caption", "message"})
 MAX_STR = 200
+# 伺服器的工作編號長這樣（jobs.py 的 create()：日期 8 碼 + "-" + secrets.token_hex(6)）。事件與影子列的自由欄位裡，
+# 不論放在哪個鍵、是不是夾在一句話中間、還是拿來當鍵名，一律擋下（審查 F6：刪除工作時只改寫帶 job 欄的帳本，
+# 自由欄位裡的工作編號會留下來）。doc_id 前 16 碼跟加鹽雜湊同樣是 16 碼十六進位，這裡分不出來，由 ledger.forget_job 改寫事件檔時清掉。
+_JOB_ID_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])\d{8}-[0-9a-f]{12}(?![0-9A-Za-z])")
 
 
 def _scan_free_form(obj: Any, where: str = "") -> None:
-    """事件與影子列的內容：不准出現 FORBIDDEN_KEYS 裡的鍵；字串最長 200 字。"""
+    """事件與影子列的內容：不准出現 FORBIDDEN_KEYS 裡的鍵；字串最長 200 字；鍵與字串裡不准有工作編號。"""
     if isinstance(obj, dict):
         for k, v in obj.items():
             if str(k).lower() in FORBIDDEN_KEYS:
                 raise ValueError(f"事件不可以有 {k} 這個鍵（要指到工作請記 job_hash＝paths.salted(工作 id)）")
+            if _JOB_ID_IN_TEXT.search(str(k)):
+                raise ValueError(f"事件的鍵不可以是工作編號（{where}；要指到工作請記 job_hash＝paths.salted(工作 id)）")
             _scan_free_form(v, f"{where}.{k}")
     elif isinstance(obj, (list, tuple)):
         for v in obj:
@@ -309,6 +315,8 @@ def _scan_free_form(obj: Any, where: str = "") -> None:
     elif isinstance(obj, str):
         if len(obj) > MAX_STR or _CTRL.search(obj):
             raise ValueError(f"事件的字串太長或有控制字元（{where}）")
+        if _JOB_ID_IN_TEXT.search(obj):
+            raise ValueError(f"事件不可以寫工作編號（{where}；要指到工作請記 job_hash＝paths.salted(工作 id)）")
     elif isinstance(obj, float) and not math.isfinite(obj):
         raise ValueError(f"事件的數值必須是有限值（{where}）")
 
@@ -324,6 +332,7 @@ class EventRow(_Loose):
     @model_validator(mode="after")
     def _no_text(self) -> "EventRow":
         _scan_free_form(self.model_extra or {})
+        _scan_free_form(getattr(self, "params", None) or {}, ".params")  # 通知的填空值（代碼格式也裝得下工作編號）
         return self
 
 

@@ -51,13 +51,28 @@ class Decision:
     error: Optional[str] = None  # 推論出錯時 "model_error:<代碼>"，此時 by="rule"
 
 
+def _as_list(v: Any) -> list:
+    """rows／candidates 是清單或元組時照抄一份；其他（None、dict…）→ 空清單。"""
+    return list(v) if isinstance(v, (list, tuple)) else []
+
+
 def _rule(slot: str, unit: str, group: str, rows: Any, candidates: Any, rule_choice: int, rule_conf: float,
           am: Optional[ActiveModel] = None, error: Optional[str] = None, model_choice: Optional[int] = None,
           model_conf: Optional[float] = None, ood: bool = False) -> Decision:
     return Decision(slot=slot, unit=unit, group=group, choice=rule_choice, by="rule", rule_choice=rule_choice, rule_conf=rule_conf,
                     model_id=am.id if am is not None else None, model_choice=model_choice, model_conf=model_conf, ood=ood,
-                    rows=list(rows) if isinstance(rows, (list, tuple)) else [], candidates=list(candidates) if isinstance(candidates, (list, tuple)) else [],
-                    error=error)
+                    rows=_as_list(rows), candidates=_as_list(candidates), error=error)
+
+
+def _fallback(slot: str, unit: str, group: str, rows: Any, candidates: Any, rule_choice: int, rule_conf: float, e: BaseException) -> Decision:
+    """最外層的保險：連組出判斷都出錯時回規則的答案。特徵列與候選照樣留著（追蹤才有用，審查 F10）。"""
+    try:
+        rows_, cands = _as_list(rows), _as_list(candidates)
+    except Exception:  # noqa: BLE001
+        rows_, cands = [], []
+    return Decision(slot=slot, unit=unit, group=group, choice=rule_choice, by="rule", rule_choice=rule_choice, rule_conf=rule_conf,
+                    model_id=None, model_choice=None, model_conf=None, ood=False, rows=rows_, candidates=cands,
+                    error=f"model_error:{type(e).__name__}")
 
 
 def evaluate(model: Optional[ActiveModel], slot: str, unit: str, group: str, rows: Sequence[dict], candidates: Sequence[str],
@@ -82,19 +97,20 @@ def evaluate(model: Optional[ActiveModel], slot: str, unit: str, group: str, row
                 raise _model.InferenceError("shape")
             ood = _model.out_of_range(compiled, X)
             mchoice, mconf, _ = _model.infer(compiled, X)
+            tau = float(model.tau)  # 手造的模型（繞過載入檢查）tau 可能不是數：在這裡接住，特徵照樣留著
+            if not math.isfinite(tau):
+                raise _model.InferenceError("tau")
         except _model.InferenceError as e:
             return _rule(slot, unit, group, rows, candidates, rule_choice, rule_conf, model, error=f"model_error:{e.code}")
         except Exception as e:  # noqa: BLE001 —— 任何意外都回到規則，不丟進階段
             return _rule(slot, unit, group, rows, candidates, rule_choice, rule_conf, model, error=f"model_error:{type(e).__name__}")
-        use = (not ood) and mconf >= float(model.tau)
+        use = (not ood) and mconf >= tau
         if not use:
             return _rule(slot, unit, group, rows, candidates, rule_choice, rule_conf, model, model_choice=mchoice, model_conf=mconf, ood=ood)
         return Decision(slot=slot, unit=unit, group=group, choice=mchoice, by="model", rule_choice=rule_choice, rule_conf=rule_conf,
                         model_id=model.id, model_choice=mchoice, model_conf=mconf, ood=False, rows=list(rows), candidates=list(candidates))
     except Exception as e:  # noqa: BLE001 —— 連組出規則的答案都出錯（例如參數形狀不對）：照樣回規則
-        return Decision(slot=slot, unit=unit, group=group, choice=rule_choice, by="rule", rule_choice=rule_choice, rule_conf=rule_conf,
-                        model_id=None, model_choice=None, model_conf=None, ood=False, rows=[], candidates=[],
-                        error=f"model_error:{type(e).__name__}")
+        return _fallback(slot, unit, group, rows, candidates, rule_choice, rule_conf, e)
 
 
 # ---------------------------------------------------------------- 收集器
@@ -114,7 +130,7 @@ def _num(v: Any) -> Optional[float]:
         return None
     try:
         x = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return x if math.isfinite(x) else None
 
@@ -127,6 +143,7 @@ class Collector:
         self.groups: dict[int, str] = dict(groups or {})
         self._decisions: dict[tuple[str, str], Decision] = {}
         self._overrides: dict[tuple[str, str], str] = {}
+        self._superseded: dict[tuple[str, str], str] = {}  # 產物裡的值後來被別的修正換掉（見 supersede()）
         self._notes: dict[tuple[str, str], dict[str, float]] = {}
         self._warned: set[tuple[str, str, str]] = set()
 
@@ -145,6 +162,10 @@ class Collector:
         out: list[dict] = []
         for (slot, unit), d in sorted(self._decisions.items()):
             final, by, user = d.choice, d.by, None
+            if (slot, unit) in self._superseded and (slot, unit) not in self._overrides:
+                shown = self._superseded[(slot, unit)]
+                if not (0 <= d.choice < len(d.candidates) and str(d.candidates[d.choice]) == shown):
+                    continue  # 這個判斷的值已經不在產物裡（例如改文字後整段只剩第一段字的樣式）：不進追蹤
             if (slot, unit) in self._overrides:
                 v = self._overrides[(slot, unit)]
                 idx = d.candidates.index(v) if v in d.candidates else -1
@@ -204,8 +225,7 @@ def choose(slot: str, unit: str, group: str, rows: Sequence[dict], candidates: S
             col.warn(d)
         return d
     except Exception as e:  # noqa: BLE001
-        return Decision(slot=slot, unit=unit, group=group, choice=rule_choice, by="rule", rule_choice=rule_choice, rule_conf=rule_conf,
-                        model_id=None, model_choice=None, model_conf=None, ood=False, rows=[], candidates=[], error=f"model_error:{type(e).__name__}")
+        return _fallback(slot, unit, group, rows, candidates, rule_choice, rule_conf, e)
 
 
 def commit(d: Decision) -> None:
@@ -221,6 +241,15 @@ def override(slot: str, unit: str, value: str) -> None:
     col = _CURRENT.get()
     if col is not None:
         col._overrides[(slot, unit)] = str(value)
+
+
+def supersede(slot: str, unit: str, value: str) -> None:
+    """這個單位在產物裡最後呈現的值變成 value，但不是使用者對這個判斷點的修正
+    （例如⑤的改文字修正：整段換成一段字，整段都用第一段字的樣式，其他段字的判斷結果就不在產物裡了）。
+    寫追蹤時：這個單位被使用者蓋過 → 照 override() 記；否則它的答案不等於 value → 這一列不寫（只 commit 真的寫進產物的值）。"""
+    col = _CURRENT.get()
+    if col is not None:
+        col._superseded[(slot, unit)] = str(value)
 
 
 def note(kind: str, unit: str, values: dict[str, Any]) -> None:

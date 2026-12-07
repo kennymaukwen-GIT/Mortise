@@ -550,3 +550,107 @@ def test_ledger_module_is_engine_safe():
     out = subprocess.run([sys.executable, "-c", "import sys, mortise.ai.budget; print(any(m.startswith('mortise.learn') for m in sys.modules))"],
                          capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1], env={**os.environ})
     assert out.stdout.strip() == "False"
+
+
+# ====================================================================== 審查 F3、F5、F6
+
+
+@pytest.mark.parametrize("usage", [None, [], [B.Usage("claude-opus-5-5")], [B.Usage("claude-opus-5-5"), B.Usage("claude-opus-4-8")]])
+def test_usage_bill_without_tokens_settles_at_the_reserved_amount(tmp_path, usage):
+    """說是照用量結算、卻沒有用量或每段都是 0 token：不可以記成 0 元，照預扣金額結算（bill="reserved"、reason="empty_usage"）。"""
+    led = B.CostLedger(tmp_path / "c.jsonl")
+    r = led.reserve(purpose="pipeline:x", usd=0.2, job="j")
+    assert led.settle(r, usage, bill="usage") == pytest.approx(0.2)
+    row = _rows(tmp_path / "c.jsonl")[-1]
+    assert (row["kind"], row["bill"], row["reason"]) == ("settle", "reserved", "empty_usage") and row["usd"] == pytest.approx(0.2)
+    assert led.spent(job="j") == pytest.approx(0.2)
+
+
+def test_sdk_response_without_usage_is_not_free(tmp_path):
+    """真的供應商回應裡沒有用量（usage 是 None、缺欄位、各段全是 0）：帳本照預扣金額結算，calls.jsonl 記一筆 empty_usage。"""
+    from types import SimpleNamespace as NS
+
+    usages = {
+        "none": None,
+        "zero": NS(input_tokens=0, output_tokens=0),
+        "missing": NS(),
+        "iterations_zero": NS(input_tokens=500, output_tokens=50, iterations=[NS(type="message", model=None, input_tokens=0, output_tokens=0)]),
+    }
+    for name, usage in usages.items():
+        p = _provider_with(lambda _, u=usage: NS(usage=u, stop_reason="end_turn", model="claude-opus-5-5", content=[NS(type="text", text='{"ok": true}')]))
+        p.available = lambda: True
+        d = AiDispatcher(CFG, cache_dir=tmp_path / name, provider=p, job="j")
+        assert d.ask(_task(1)) == {"ok": True}  # 回答照用
+        rows = _rows(tmp_path / name / "costs.jsonl")
+        reserve = next(x for x in rows if x["kind"] == "reserve")
+        settle = next(x for x in rows if x["kind"] == "settle")
+        assert settle["usd"] == pytest.approx(reserve["usd"]) and settle["usd"] > 0, name
+        assert settle["bill"] == "reserved" and settle["reason"] == "empty_usage", name
+        log = [json.loads(x) for x in (tmp_path / name / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert any(x.get("event") == "empty_usage" for x in log), name
+
+
+def test_renamed_job_folder_keeps_its_per_document_total(tmp_path, monkeypatch):
+    """指令列的帳本是 <工作>/ai/costs.jsonl，列上記的工作編號是資料夾名稱。把工作資料夾改名或搬家之後，
+    每份文件的累計不可以歸零（審查 F5）。伺服器的共用帳本仍然按工作編號分開算（見上面的 test_reserve_refuses...）。"""
+    monkeypatch.setattr("mortise.ai.dispatcher.make_provider", lambda cfg: FakeProvider(_ok, model="claude-opus-5-5"))
+    one = (1000 * 4 + 200 * 20) / 1e6
+    big = _task(99, max_tokens=4000)
+    worst_big = B.worst_case_usd(B.estimate_input_tokens(big.system, big.text, None, big.schema), big.max_tokens, fallback_segments=1)
+    data = copy.deepcopy(Config.load().data)
+    data["ai"]["max_cost_per_document_usd"] = worst_big + 1.5 * one
+    data["ai"]["retry_backoff_s"] = 0
+    cfg = Config(data)
+    job = tmp_path / "job-abc"
+    for i in range(3):
+        assert Pipeline(job, cfg=cfg)._ai().ask(_task(i, max_tokens=500)) == {"ok": True}
+    moved = tmp_path / "elsewhere" / "job-renamed"
+    moved.parent.mkdir()
+    os.rename(job, moved)
+    ai = Pipeline(moved, cfg=cfg)._ai()
+    assert ai.job == "job-renamed"
+    assert ai.spent_usd == pytest.approx(3 * one)  # 以前是 0：列上記的是舊資料夾名稱
+    assert ai.ask(big) is None  # 累計沒有歸零：照樣擋
+    log = [json.loads(x) for x in (moved / "ai" / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert log[-1]["skipped"] == "budget_hit:per_document"
+
+
+def test_ledger_write_error_during_the_call_does_not_fail_the_stage(tmp_path, caplog):
+    """呼叫 Claude 的時候磁碟滿了或帳本變得寫不進去：結算不丟例外、付了錢的回答照用；
+    結算列先留在記憶體（照樣算進累計），下次預扣時補寫進檔案（審查 F6）。
+    （這裡用「把帳本檔換成資料夾」造出真的 OSError：測試以 root 跑，改權限擋不住。）"""
+    import logging
+    import shutil
+
+    ai_dir = tmp_path / "ai"
+    ledger = ai_dir / "costs.jsonl"
+    saved = tmp_path / "saved.jsonl"
+
+    def during_call(*_):
+        shutil.move(ledger, saved)  # 帳本檔不見了，同名的變成資料夾：附加一列會 IsADirectoryError
+        ledger.mkdir()
+        return {"ok": True}
+
+    d = AiDispatcher(CFG, cache_dir=ai_dir, provider=FakeProvider(during_call, model="claude-opus-5-5"), job="j")
+    caplog.set_level(logging.WARNING)
+    assert d.ask(_task(1, max_tokens=500)) == {"ok": True}  # 以前：OSError 一路丟進③④，整個轉檔失敗
+    assert any("花費帳本寫不進去" in r.getMessage() for r in caplog.records)
+    one = (1000 * 4 + 200 * 20) / 1e6
+    assert len(d.costs._pending) == 1 and d.costs._pending[0][0]["usd"] == pytest.approx(one)
+    # 帳本恢復可寫：下一次預扣先把那一列補寫進去
+    ledger.rmdir()
+    shutil.move(saved, ledger)
+    d.provider = FakeProvider(_ok, model="claude-opus-5-5")
+    assert d.ask(_task(2, max_tokens=500)) == {"ok": True}
+    rows = _rows(ledger)
+    assert [x["kind"] for x in rows] == ["reserve", "settle", "reserve", "settle"]
+    assert not d.costs._pending and B.CostLedger(ledger).spent() == pytest.approx(2 * one)
+
+
+def test_lock_file_unwritable_at_settle_keeps_row_in_memory(tmp_path):
+    """連鎖檔都開不了（例如帳本資料夾被換掉）：結算照樣回傳金額、列留在記憶體，spent() 照算。"""
+    led = B.CostLedger(tmp_path / "ai" / "costs.jsonl")
+    r = led.reserve(purpose="pipeline:x", usd=0.2, job="j")
+    led.lock = tmp_path / "ai" / "costs.jsonl" / "nested" / "costs.lock"  # 父路徑是檔案：mkdir 丟 NotADirectoryError
+    assert led.settle(r, [B.Usage("claude-opus-5-5", input=1000, output=100)], bill="usage") == pytest.approx(0.006)
+    assert len(led._pending) == 1 and led.spent(job="j") == pytest.approx(0.006)

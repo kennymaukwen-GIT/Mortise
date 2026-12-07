@@ -156,7 +156,10 @@ def test_events_have_no_text():
     ok = SC.validate_ledger_row("events", {"t": "2026-12-07T03:12:45Z", "kind": "promoted", "slot": "s5.bold", "n": 3})
     assert ok["kind"] == "promoted"
     for bad in ({"job": "20261207-a1b2c3d4e5f6"}, {"doc_id": "x"}, {"text": "hi"}, {"nested": {"filename": "a.pdf"}},
-                {"note": "x" * 300}, {"v2": float("inf")}):
+                {"note": "x" * 300}, {"v2": float("inf")},
+                # 審查 F6：工作 id 放在沒被禁的鍵、巢狀清單、句子中間、或當成鍵名，都要擋下（刪除時才找得乾淨）
+                {"note": "20261207-91a9bf4a1c8d"}, {"detail": {"jobs": ["20261207-91a9bf4a1c8d"]}},
+                {"note": "重跑 20261207-91a9bf4a1c8d 失敗"}, {"by_job": {"20261207-91a9bf4a1c8d": 1}}):
         with pytest.raises(ValueError):
             SC.validate_ledger_row("events", {"t": "2026-12-07T03:12:45Z", "kind": "x", **bad})
     n = SC.validate_ledger_row("events", {"t": "2026-12-07T03:12:45Z", "kind": "notice", "code": "promoted",
@@ -165,6 +168,17 @@ def test_events_have_no_text():
     with pytest.raises(ValueError):
         SC.validate_ledger_row("events", {"t": "2026-12-07T03:12:45Z", "kind": "notice", "code": "promoted",
                                           "params": {"msg": "任何自由文字"}})
+    with pytest.raises(ValueError):  # 通知的填空值也不能是工作編號
+        SC.validate_ledger_row("events", {"t": "2026-12-07T03:12:45Z", "kind": "notice", "code": "promoted",
+                                          "params": {"x": "20261207-91a9bf4a1c8d"}})
+    with pytest.raises(ValueError):  # 影子列的自由欄位一樣
+        SC.validate_ledger_row("shadow", {"t": "2026-12-07T03:12:45Z", "job": "20261207-a1b2c3d4e5f6",
+                                          "also": "20261207-91a9bf4a1c8d"})
+    # 加鹽的雜湊、模型 id、64 碼的雜湊、日期與時間照常可以寫
+    ok2 = SC.validate_ledger_row("events", {"t": "2026-12-07T03:12:45Z", "kind": "gate", "job_hash": "0123456789abcdef",
+                                            "model": "s5.bold@3f9a1c2e", "pack_sha256": "a" * 64, "day": "2026-12-07",
+                                            "run": "20261207-0100", "n": {"20261207": 3}})
+    assert ok2["job_hash"] == "0123456789abcdef"
 
 
 def test_health_row_has_no_job():

@@ -317,3 +317,93 @@ def test_bad_model_in_list_is_skipped_with_one_event(tmp_path, breakage, code):
     ms = M.load_models_file(f, on_error=lambda slot, group, c: events.append((slot, group, c)))
     assert not ms
     assert events == [("s5.bold", "screenshot", code)]
+
+
+# ---------------------------------------------------------------- 一項壞掉不拖垮整份清單（審查 F1）
+
+
+def _two_entry_list(tmp_path, bad_text: str, bad_extra: dict) -> tuple:
+    """清單裡兩項：photo 那一項壞掉、screenshot 那一項是好的。回傳（清單檔, 釘選資料夾, 壞那一項的 id）。"""
+    good = make_pack()
+    (tmp_path / "ok").mkdir()
+    (tmp_path / "ok" / "model.json").write_text(json.dumps(good), encoding="utf-8")
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "model.json").write_text(bad_text, encoding="utf-8")
+    f = tmp_path / "active.json"
+    f.write_text(json.dumps({"format": M.ACTIVE_FORMAT, "slots": {"s5.bold": {
+        "photo": {"path": "bad/model.json", **bad_extra}, "screenshot": {"path": "ok/model.json"}}}}), encoding="utf-8")
+    try:
+        bad_id = str(json.loads(bad_text)["id"])
+    except Exception:  # noqa: BLE001
+        bad_id = "bad"
+    root = tmp_path / "pins"
+    for mid, text in ((bad_id, bad_text), (good["id"], json.dumps(good))):
+        (root / "s5.bold" / mid).mkdir(parents=True, exist_ok=True)
+        (root / "s5.bold" / mid / "model.json").write_text(text, encoding="utf-8")
+    pins = {"s5.bold": {"photo": {"model": bad_id, **bad_extra}, "screenshot": {"model": good["id"]}}}
+    return f, root, pins, good
+
+
+def _huge_int_pack_text() -> str:
+    p = make_pack()
+    q = {k: v for k, v in p.items() if k not in ("id", "sha256")}
+    q["ranges"] = {**q["ranges"], "lo": [-(10 ** 400)] + q["ranges"]["lo"][1:]}
+    return json.dumps(seal(q))
+
+
+@pytest.mark.parametrize("case", ["tau_string", "tau_list", "tau_bool", "huge_int", "deep_nesting"])
+def test_one_bad_entry_does_not_sink_the_list(tmp_path, case):
+    """模型清單（或 job.json 的釘選）裡一項壞掉：只略過那一項並記一筆 format 事件，好的那一項照用。
+    以前 tau 是字串、清單，或模型包裡有大到轉不成浮點數的整數、巢狀太深時，例外會漏出去，連好的那一項也沒了。"""
+    good_text = json.dumps(make_pack())
+    text, extra = {
+        "tau_string": (good_text, {"tau": "high"}),
+        "tau_list": (good_text, {"tau": [0.5]}),
+        "tau_bool": (good_text, {"tau": True}),
+        "huge_int": (_huge_int_pack_text(), {}),
+        "deep_nesting": ('{"a":' * 100000 + "1" + "}" * 100000, {}),
+    }[case]
+    f, root, pins, good = _two_entry_list(tmp_path, text, extra)
+    events = []
+    ms = M.load_models_file(f, on_error=lambda s, g, c: events.append((s, g, c)))
+    assert [(e[0], e[1]) for e in ms.entries()] == [("s5.bold", "screenshot")]
+    assert len(events) == 1 and events[0][:2] == ("s5.bold", "photo") and events[0][2] in ("format", "not_finite")
+    events.clear()
+    ms2 = M.model_set_from_pins(pins, root, on_error=lambda s, g, c: events.append((s, g, c)))
+    assert [(e[0], e[1]) for e in ms2.entries()] == [("s5.bold", "screenshot")]
+    assert len(events) == 1 and events[0][:2] == ("s5.bold", "photo")
+
+
+def test_load_pack_only_raises_model_load_error(tmp_path):
+    """load_pack() 對任何壞內容只丟 ModelLoadError（巢狀太深、巨大整數放在各處）。"""
+    deep: dict = {}
+    cur = deep
+    for _ in range(5000):
+        cur["a"] = {}
+        cur = cur["a"]
+    with pytest.raises(M.ModelLoadError):
+        M.load_pack(deep)
+    for where in ("tau", "intercept"):
+        p = make_pack()
+        q = {k: v for k, v in p.items() if k not in ("id", "sha256")}
+        if where == "tau":
+            q["tau"] = 10 ** 400
+        else:
+            q["logreg"] = {**q["logreg"], "intercept": -(10 ** 400)}
+        with pytest.raises(M.ModelLoadError) as e:
+            M.load_pack(seal(q))
+        assert e.value.code == "not_finite"
+    f = tmp_path / "deep.json"
+    f.write_text('[' * 100000 + ']' * 100000, encoding="utf-8")
+    with pytest.raises(M.ModelLoadError):
+        M.load_pack(f)
+    with pytest.raises(M.ModelLoadError):
+        M.active_model(make_pack(), "screenshot", tau="0.5")  # type: ignore[arg-type]
+
+
+def test_bad_pins_type_is_empty(tmp_path):
+    assert not M.model_set_from_pins(["not", "a", "dict"], tmp_path)  # type: ignore[arg-type]
+    f = tmp_path / "active.json"
+    f.write_text(json.dumps({"format": M.ACTIVE_FORMAT, "slots": [1, 2]}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        M.load_models_file(f)  # 清單檔本身格式不對：照文件丟 ValueError（不是 AttributeError）

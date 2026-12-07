@@ -188,6 +188,9 @@ def test_forget_job_removes_everything_and_leaves_no_trace(learn_dir):
     ledger.append("shadow", {"t": "2026-12-07T03:12:45Z", "job": JOB, "slot": "s5.bold", "agree": 3})
     ledger.append("shadow", {"t": "2026-12-07T03:12:45Z", "job": other_job, "slot": "s5.bold", "agree": 1})
     ledger.append("events", {"t": "2026-12-07T03:12:45Z", "kind": "observer_done", "job_hash": paths.salted(JOB)})
+    # 審查 F6：doc_id 前 16 碼長得跟加鹽雜湊一樣（16 碼十六進位），格式擋不住；某站若把它寫進事件，刪除時也要清掉
+    ledger.append("events", {"t": "2026-12-07T03:12:45Z", "kind": "gate", "sample": DOC[:16]})
+    ledger.append("events", {"t": "2026-12-07T03:12:45Z", "kind": "gate", "sample": other_doc[:16]})
     groups.assign(JOB, DOC, [0x0F0F_F0F0_AAAA_5555], [])
     groups.assign(other_job, other_doc, [0x1234_5678_9ABC_DEF0], [])
     counts = ledger.forget_job(JOB, DOC, reason="withdraw")
@@ -207,6 +210,9 @@ def test_forget_job_removes_everything_and_leaves_no_trace(learn_dir):
     assert hits == []
     ev = [r for r in ledger.read("events") if r["kind"] == "forget"]
     assert len(ev) == 1 and ev[0]["job_hash"] == paths.salted(JOB) and ev[0]["reason"] == "withdraw"
+    # 別的事件留著（別份文件的那一列、觀察員那一列只有加鹽的雜湊）
+    assert [r.get("sample") for r in ledger.read("events") if r["kind"] == "gate"] == [other_doc[:16]]
+    assert [r for r in ledger.read("events") if r["kind"] == "observer_done"]
     # 之後再抄回來：一律擋下
     assert ledger.append("decisions", decision()) is False
     with pytest.raises(ValueError):

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .budget import CostLedger, Limits, Usage, estimate_input_tokens, worst_case_usd
+from .budget import CostLedger, Limits, Usage, empty_usage, estimate_input_tokens, worst_case_usd
 from .providers import Completion, NullProvider, Provider, ReplayProvider, make_provider
 
 # 逾時、連線錯誤、伺服器錯誤時自己重送幾次（以前是 SDK 的 max_retries=2）
@@ -74,7 +74,9 @@ class AiDispatcher:
         if costs is None:
             limit = cfg.get("max_cost_per_document_usd", 0.5)
             limits = Limits(per_document_usd=None if limit is None else float(limit))
-            costs = CostLedger(self.cache_dir / "costs.jsonl", self.cache_dir / "costs.lock", limits) if self.cache_dir else CostLedger(None, None, limits)
+            # 自己建的帳本只屬於這份工作：每份文件的上限加總整本帳（工作資料夾改名或搬家，累計也不歸零）
+            costs = (CostLedger(self.cache_dir / "costs.jsonl", self.cache_dir / "costs.lock", limits, single_job=True) if self.cache_dir
+                     else CostLedger(None, None, limits, single_job=True))
         self.costs = costs
         self.job = job
         self.origin = origin
@@ -127,8 +129,8 @@ class AiDispatcher:
     @property
     def spent_usd(self) -> float:
         """這份工作到目前為止花的錢（從帳本加總，不會因為重建 Pipeline 而歸零；還沒結算的預扣也算進去）。
-        沒有給工作編號時，就是這本帳的總額（單次指令列與測試：一本帳只有一份工作）。"""
-        return self.costs.spent(job=self.job)
+        沒有給工作編號、或帳本只屬於這份工作（單次指令列的 <工作>/ai/costs.jsonl）時，就是這本帳的總額。"""
+        return self.costs.spent(job=None if getattr(self.costs, "single_job", False) else self.job)
 
     # ---------- 額度與成本 ----------
     def _page_ok(self, page: Optional[int], task: str) -> bool:
@@ -161,12 +163,18 @@ class AiDispatcher:
 
     def _cache_put(self, key: str, data: dict) -> None:
         if self.cache_dir:
-            (self.cache_dir / f"{key}.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            try:
+                (self.cache_dir / f"{key}.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                pass  # 存不進快取（磁碟滿了）：這次的回答照用，只是下次要重問
 
     def _log(self, record: dict) -> None:
         if self.cache_dir:
-            with self._log_lock, (self.cache_dir / "calls.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            try:
+                with self._log_lock, (self.cache_dir / "calls.jsonl").open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except OSError:
+                pass  # 紀錄寫不進去（磁碟滿了）不可以讓轉檔失敗
 
     # ---------- 一次呼叫（含預扣、結算、自己的重送） ----------
     def _call(self, task: AiTask, text: str, attempt: int) -> Optional[Completion]:
@@ -188,8 +196,12 @@ class AiDispatcher:
             except BaseException:
                 self.costs.settle(r, None, bill="reserved", cfg=self.cfg)  # 不知道有沒有送出：照預扣算
                 raise
-            cost = self.costs.settle(r, _usage_of(c), bill=c.bill, cfg=self.cfg)
+            usage = _usage_of(c)
+            cost = self.costs.settle(r, usage, bill=c.bill, cfg=self.cfg)
             problem = c.error or (task.validate(c.data) if c.data is not None else "沒有回答")
+            if c.bill == "usage" and empty_usage(usage):
+                self._log({"t": time.time(), "task": task.name, "page": task.page_index, "event": "empty_usage",
+                           "note": "供應商沒有回用量，這次照預扣金額結算"})
             self._log({
                 "t": time.time(), "task": task.name, "page": task.page_index, "model": c.model, "attempt": attempt, "retry": retry,
                 "input_tokens": c.input_tokens, "output_tokens": c.output_tokens,

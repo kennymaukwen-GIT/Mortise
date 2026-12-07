@@ -58,9 +58,21 @@ def _r(r: Root) -> Path:
 
 
 def ensure(root: Root = None) -> Path:
-    """建立根與子資料夾（新建的權限 0700：裡面雖然沒有文件內容，仍只給自己看）。回傳根。"""
+    """建立根與子資料夾（新建的權限 0700：裡面雖然沒有文件內容，仍只給自己看）。回傳根。
+    根是這次才建的 → 也是 0700（審查 F7：原本用預設的 umask，變成 0755，別的使用者看得到裡面有哪些資料夾）；
+    根原本就在（例如 MORTISE_LEARN 指到使用者自己建的資料夾）→ 不改它的權限。上層的資料夾照系統預設。"""
     base = _r(root)
-    base.mkdir(parents=True, exist_ok=True)
+    if not base.exists():
+        base.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            base.mkdir(mode=0o700)
+        except FileExistsError:
+            pass  # 別的程序剛好同時建好了：當作原本就在
+        else:
+            try:
+                os.chmod(base, 0o700)  # mkdir 的權限會被 umask 再遮一次（例如 umask 0277 會變成 0500）
+            except OSError:
+                pass
     for name in SUBDIRS:
         d = base / name
         if not d.exists():

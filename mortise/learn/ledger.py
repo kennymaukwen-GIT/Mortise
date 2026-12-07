@@ -152,14 +152,15 @@ def read(kind: str, months: Optional[Iterable[str]] = None, root: paths.Root = N
         yield from _iter_file(paths.ledger_file(kind, m, root))
 
 
-def _rewrite_without(path: Path, job_id: str) -> int:
-    """改寫一個月檔，拿掉這份工作的列（以及任何含這個工作 id 字樣、或讀不懂的列）。回傳拿掉幾列。呼叫端拿著 ledger 鎖。"""
+def _rewrite_without(path: Path, job_id: str, extra: Iterable[str] = ()) -> int:
+    """改寫一個月檔，拿掉這份工作的列（以及任何含這個工作 id 字樣、extra 裡任何字樣、或讀不懂的列）。回傳拿掉幾列。
+    呼叫端拿著 ledger 鎖。"""
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
         return 0
-    # 含這個工作 id 字樣的列也拿掉（例如某站把它寫進別的欄）；太短的 id 不做字樣比對，免得誤刪別人的列
-    needle = job_id.encode("utf-8") if len(job_id) >= 12 else None
+    # 含這個工作 id 字樣的列也拿掉（例如某站把它寫進別的欄）；太短的字樣不做比對，免得誤刪別人的列
+    needles = [n.encode("utf-8") for n in (job_id, *extra) if n and len(n) >= 12]
     kept: list[bytes] = []
     removed = 0
     for line in raw.splitlines():
@@ -170,7 +171,7 @@ def _rewrite_without(path: Path, job_id: str) -> int:
         except ValueError:
             removed += 1  # 壞列：讀的人本來就略過；改寫時一併清掉（它可能是這份工作寫到一半的列）
             continue
-        if (isinstance(obj, dict) and obj.get("job") == job_id) or (needle is not None and needle in line):
+        if (isinstance(obj, dict) and obj.get("job") == job_id) or any(n in line for n in needles):
             removed += 1
             continue
         kept.append(line + b"\n")
@@ -181,23 +182,39 @@ def _rewrite_without(path: Path, job_id: str) -> int:
 
 def forget_job(job_id: str, doc_id: Optional[str], *, reason: str = "delete", root: paths.Root = None) -> dict[str, int]:
     """刪除工作或撤回「拿去學」（規格 2.4）：在回應使用者之前同步做完。一次拿 ledger 鎖（一直等）：
-      (1) 寫墓碑；(2) 把這份工作在 decisions、answers、shadow 各月檔與群組索引裡的列刪掉（暫存檔改名）；
-      (3) events 記一列 {"kind":"forget","job_hash":<加鹽>,"reason":…}（不寫工作 id）。
+      (1) 把這份工作在 decisions、answers、shadow 各月檔與群組索引裡的列刪掉（暫存檔改名）；
+          events 各月檔裡含這個工作 id 或 doc_id 前 16 碼字樣的列也刪掉（事件本來就不該有，萬一有站寫了也不留下）；
+      (2) 寫墓碑；
+      (3) 刪掉學習資料夾 runs/*/rerun/ 底下這份工作（以及任何已經有墓碑的工作）的暫存複本（rerun.sweep_copies）；
+      (4) events 記一列 {"kind":"forget","job_hash":<加鹽>,"reason":…}（不寫工作 id）。
+    墓碑放在刪列之後寫（審查 F2）：整段都在 ledger 鎖內，別的寫入者看不出先後；但如果程序死在中間，
+    「沒有墓碑」等於「這次刪除沒發生」（工作資料夾與 job.json 都還在，使用者可以再刪一次），
+    不會留下「有墓碑、帳本列卻還在、也沒有人會再來清」的狀態。任何一步失敗都丟例外，呼叫端要當作「刪除沒做完」。
     回傳各刪了幾列：{"decisions": n, "answers": n, "shadow": n, "groups": n}。花費帳本的工作 id 由呼叫端另外改成 "deleted"。"""
     if reason not in tombstones.REASONS:
         raise ValueError(f"原因只能是 {tombstones.REASONS}")
+    from . import rerun  # 延後匯入：rerun 用到子程序與流水線，只有刪除時才需要它的清理函式
+
+    doc16 = str(doc_id)[:16] if doc_id and len(str(doc_id)) >= 16 else None
     out: dict[str, int] = {}
     with locks.hold("ledger", None, root):
-        tombstones.add(job_id, doc_id, reason, root)
         for kind in JOB_KINDS:
             n = 0
             for m in months(kind, root):
                 n += _rewrite_without(paths.ledger_file(kind, m, root), job_id)
             out[kind] = n
         out["groups"] = groups.forget(job_id, root)
+        n_events = 0
+        for m in months("events", root):
+            n_events += _rewrite_without(paths.ledger_file("events", m, root), job_id, (doc16,) if doc16 else ())
+        tombstones.add(job_id, doc_id, reason, root)
+        n_copies = rerun.sweep_copies(root)
         ev = {"t": paths.iso(), "kind": "forget", "job_hash": paths.salted(job_id, root), "reason": reason,
-              "removed": sum(out.values())}
-        _write_rows(paths.ledger_file("events", paths.month_of(), root), [encode(validate_ledger_row("events", ev))])
+              "removed": sum(out.values()), "events": n_events, "copies": n_copies}
+        try:
+            _write_rows(paths.ledger_file("events", paths.month_of(), root), [encode(validate_ledger_row("events", ev))])
+        except OSError:
+            pass  # 這一列只是紀錄；墓碑與刪列都做完了，磁碟滿寫不進這一列不算刪除失敗
     return out
 
 

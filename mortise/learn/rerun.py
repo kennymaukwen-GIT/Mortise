@@ -14,6 +14,13 @@
 流水線的模組層級快取、字型庫都不會跟伺服器或夜間流程的程序混在一起，逾時也可以整個停掉。
 
 有墓碑（被刪除或撤回）或 consent.learn 不是 true 的工作：不複製，回 ok=False 與原因。
+
+複本裡有原檔與 doc_id，所以（審查 F1）：
+  - 複本一律放在學習資料夾的 runs/<夜間 id>/rerun/ 底下（out_root 就給這個資料夾），每份複本的根放一個
+    rerun_job.json，裡面只有加鹽的工作雜湊（paths.salted）。刪除工作或撤回「拿去學」時，ledger.forget_job 寫完墓碑
+    就呼叫 sweep_copies()，把有墓碑的工作的複本整個刪掉；夜間流程也可以隨時呼叫它。
+  - 複製完、子程序跑完（含逾時與失敗）各再查一次墓碑：這段時間裡工作被刪除或撤回 → 複本刪掉、回那個原因。
+  - 呼叫的人用完（夜間流程結束時）要自己刪掉複本；放在別的地方的複本 sweep_copies() 找不到。
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ from . import paths
 
 STAGES_COPIED = ("s1/", "s2/", "s3/", "s4/")
 PINS_FILE = "rerun_pins.json"
+MARKER = "rerun_job.json"  # 複本的根：{"job_hash": paths.salted(工作編號)}（不放工作編號本身）
 STYLED = "artifacts/s5/styled_doc.json"
 TRACE = "decisions/styled.jsonl"
 
@@ -78,11 +86,49 @@ def _copy_dir_name(job_id: str, pins: dict) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-def _make_copy(job_dir: Path, dest: Path, state: dict, outputs: Optional[list[str]]) -> None:
-    """只讀原工作資料夾，寫到 dest（見檔頭：複製什麼、不複製什麼）。"""
+def _rmtree(d: Path) -> None:
+    """整個刪掉；別人同時在刪（檔案在途中不見）不算失敗，其他錯誤照丟。"""
+    for _ in range(3):
+        try:
+            shutil.rmtree(d)
+            return
+        except FileNotFoundError:
+            if not d.exists():
+                return
+    shutil.rmtree(d)
+
+
+def sweep_copies(root: paths.Root = None) -> int:
+    """刪掉學習資料夾 runs/*/rerun/*/ 底下，屬於有有效墓碑（被刪除或撤回）的工作的複本。回傳刪了幾份。
+    ledger.forget_job 寫完墓碑後呼叫（所以刪除當下就清掉）；之前哪一次刪除沒清乾淨的，這次也一併清。
+    沒有標記檔的資料夾（正在建立的複本）不動：rerun() 建好之後自己會再查一次墓碑。刪不掉 → 丟 OSError（刪除就算沒做完）。"""
+    from . import tombstones
+
+    base = paths.runs_dir(root)
+    if not base.is_dir():
+        return 0
+    dead = tombstones.dead_jobs(root)
+    if not dead:
+        return 0
+    n = 0
+    for marker in sorted(base.glob(f"*/rerun/*/{MARKER}")):
+        try:
+            h = json.loads(marker.read_text(encoding="utf-8")).get("job_hash")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if h in dead:
+            _rmtree(marker.parent)
+            n += 1
+    return n
+
+
+def _make_copy(job_dir: Path, dest: Path, state: dict, outputs: Optional[list[str]], job_hash: str) -> None:
+    """只讀原工作資料夾，寫到 dest（見檔頭：複製什麼、不複製什麼）。第一件事就寫標記檔（sweep_copies 靠它找）。"""
     if dest.exists():
         shutil.rmtree(dest)
-    (dest / "artifacts").mkdir(parents=True)
+    dest.mkdir(parents=True)
+    (dest / MARKER).write_text(json.dumps({"job_hash": job_hash}), encoding="utf-8")
+    (dest / "artifacts").mkdir()
     (dest / "blobs").mkdir()
     source = state.get("source")
     if not source or ".." in Path(source).parts or Path(source).is_absolute():
@@ -129,6 +175,7 @@ def _make_copy(job_dir: Path, dest: Path, state: dict, outputs: Optional[list[st
 def rerun(job_dir: Path, *, out_root: Path, pins: Optional[dict] = None, ai: Optional[str] = None,
           outputs: Optional[list[str]] = None, timeout_s: Optional[float] = None, root: paths.Root = None) -> RerunResult:
     """把 job_dir 複製到 out_root 底下重跑⑤到⑦（見檔頭）。
+    out_root：給學習資料夾的 runs/<夜間 id>/rerun（刪除工作時 sweep_copies 才找得到複本）；用完由呼叫的人刪掉。
     pins：None → 用 job.json 的 "models"；{} → 不用模型；其他 → 用給的那一組（關卡要比的挑戰者）。
     ai：None → 看原工作⑤追蹤表頭的 "ai"（true → "replay"，否則 "off"）；只接受 "off"、"replay"。
     outputs：只輸出這些格式（例如 ["pdf"]）；None → 照原工作的輸出格式。
@@ -157,8 +204,20 @@ def rerun(job_dir: Path, *, out_root: Path, pins: Optional[dict] = None, ai: Opt
     if mode not in ("off", "replay"):
         mode = "off"  # 不認得的值：一律不用 Claude（重跑絕不花錢、不連網）
     dest = Path(out_root) / _copy_dir_name(job_id, use)
+
+    def died() -> Optional[RerunResult]:
+        """這份工作在這段時間裡被刪除或撤回了嗎？是 → 複本整個刪掉，回那個原因。"""
+        try:
+            why = tombstones.check(job_id, job_dir, root)
+        except Exception:  # noqa: BLE001 —— 查不到墓碑：寧可當作不能用
+            why = "error"
+        if why is None:
+            return None
+        shutil.rmtree(dest, ignore_errors=True)
+        return _fail(why)
+
     try:
-        _make_copy(job_dir, dest, state, outputs)
+        _make_copy(job_dir, dest, state, outputs, paths.salted(job_id, root))
         pins_file = dest / PINS_FILE
         pins_file.write_text(json.dumps(use, sort_keys=True), encoding="utf-8")
     except Exception:  # noqa: BLE001 —— 原工作被刪到一半、磁碟滿了等
@@ -167,9 +226,9 @@ def rerun(job_dir: Path, *, out_root: Path, pins: Optional[dict] = None, ai: Opt
             return _fail("missing")
         return _fail("error")
     # 複製完再查一次：複製的這段時間裡工作被刪除或撤回 → 複本丟掉
-    if tombstones.check(job_id, job_dir, root) is not None:
-        shutil.rmtree(dest, ignore_errors=True)
-        return _fail(tombstones.check(job_id, job_dir, root) or "tombstone")
+    dead = died()
+    if dead is not None:
+        return dead
     env = dict(os.environ)
     env["MORTISE_PIPELINE_AI"] = mode
     if root is not None:
@@ -178,9 +237,13 @@ def rerun(job_dir: Path, *, out_root: Path, pins: Optional[dict] = None, ai: Opt
     try:
         r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:
-        return _fail("timeout", dest)
+        return died() or _fail("timeout", dest)
     except OSError:
-        return _fail("error", dest)
+        return died() or _fail("error", dest)
+    # 子程序跑完再查一次（審查 F1：原本只在複製完查，跑的途中被刪除仍回 ok、複本留在學習資料夾）
+    dead = died()
+    if dead is not None:
+        return dead
     styled = dest / STYLED
     if r.returncode != 0 or not styled.is_file():
         return _fail("error", dest)

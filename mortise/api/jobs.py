@@ -16,7 +16,8 @@
   （被停用、暫停、過期的由 mortise.learn.active.models_for_job 濾掉，回到規則）。
 - 花費：伺服器共用一本花費帳本（學習資料夾 costs/），上限是每份文件、轉檔每月、區網上傳每日（learn.toml）。
 - 刪除工作、撤回「拿去學」：回應之前同步寫墓碑、刪帳本列（mortise.learn.ledger.forget_job），花費帳本的工作 id 改成 deleted，
-  刪回饋資料庫裡的副本（forget_dataset）。
+  刪回饋資料庫裡的副本（forget_dataset）。其中任何一步失敗（例如磁碟滿了）：工作資料夾留著、對外仍當作已刪除，
+  delete() 丟 DeleteIncomplete（API 回 503，網頁會自動再試）；之後再送一次刪除、或每隔幾小時的 purge_expired() 會重做。
 """
 
 from __future__ import annotations
@@ -90,6 +91,12 @@ class _Cancelled(Exception):
 
 INTERRUPTED = "伺服器在處理這份檔案時中斷（例如重新啟動），請重新轉換。"
 NOT_FINISHED = "這份工作沒有完成（處理失敗或中斷），不能再加輸出格式。請重新轉換一次。"
+
+
+class DeleteIncomplete(Exception):
+    """刪除沒做完：學習紀錄、花費帳本或回饋資料庫有一步清不掉（例如磁碟滿了）。
+    工作資料夾留著（之後還算得出 doc_id、每一步都可以重做）、對外仍當作已刪除；再送一次刪除就從頭再做一次。
+    伺服器重新啟動後工作會再出現（記在記憶體裡的「刪除中」不見了），使用者可以再刪一次。"""
 
 
 class JobNotFinished(Exception):
@@ -363,6 +370,8 @@ class JobManager:
         # 正在跑的工作又要求再跑一次（加格式、送修正）：記下來，這一次跑完立刻接著跑（值：是否只跑⑥⑦；只要有一次要整份重跑就整份）
         self.waiting: dict[str, bool] = {}
         self.deleting: set[str] = set()  # 已要求刪除、但流水線還在跑的工作：對外當作已經不存在，停下來後立刻刪掉檔案
+        # 已要求刪除、而且學習紀錄等都清乾淨了的工作：只有這些才可以刪工作資料夾（清不掉的留著資料夾，等重試）
+        self.forgotten: set[str] = set()
         self._dataset_locks: dict[str, threading.Lock] = {}  # 每份工作一把：讀改寫回饋資料庫的 .feedback.json（update_dataset）
         # 伺服器忙不忙（state/busy.json）：夜間流程靠它判斷「閒置 30 分鐘、沒有轉檔在跑」
         self.busy = Heartbeat(self.learn_root)
@@ -756,9 +765,11 @@ class JobManager:
         finally:
             with self.lock:
                 self.running.discard(job_id)
-                remove = job_id in self.deleting
-                again = None if remove else self.waiting.pop(job_id, None)
-                if remove:
+                deleting = job_id in self.deleting
+                # 學習紀錄還沒清乾淨（delete() 還在清、或清失敗等重試）就不刪資料夾：交給 delete() 刪（見 delete）
+                remove = deleting and job_id in self.forgotten
+                again = None if deleting else self.waiting.pop(job_id, None)
+                if deleting:
                     self.waiting.pop(job_id, None)
                 prog.finished_at = time.time()
                 if again is None:
@@ -773,6 +784,8 @@ class JobManager:
             self.busy.job_finished(job_id)
             if remove:
                 self._remove(job_id)
+            elif deleting:
+                pass  # 被要求刪除的工作：不發「跑完」事件；資料夾等 delete() 清完學習紀錄再刪
             elif again is None:
                 # 「跑完」事件（觀察員之後把追蹤抄進帳本）。這份工作正在被刪除時不發：刪除已經寫好墓碑、刪了帳本列，
                 # 不能讓一個晚到的「跑完」事件把它抄回去（規格 2.4、5.1 第 15 項）。緊接著還要再跑一次時，等最後一次跑完才發。
@@ -974,45 +987,65 @@ class JobManager:
         self.emit("consent", job=job_id, **{k: out[k] for k in CONSENT_KEYS})
         return out
 
+    def deletable(self, job_id: str) -> bool:
+        """可以送刪除：工作還在，或之前的刪除沒做完（對外已經當作不存在，但資料夾還在、可以重做）。"""
+        return _safe_id(job_id) and (self.root / job_id / "job.json").exists()
+
     def delete(self, job_id: str) -> None:
         """刪除工作（等同三項同意全部撤回再刪除，規格 3.5）。回應之前同步做完（規格 2.4）：
         寫墓碑、刪帳本列 → 花費帳本裡這份工作改記 "deleted" → 刪回饋資料庫的副本 → 刪工作資料夾。
         還在處理中的工作：先標記（對外立刻當作不存在，API 一律回 404），流水線在下一個階段開始前中止，
-        停下來後馬上刪除檔案；跑完的那一刻不發「跑完」事件（見 _run 的 finally）。"""
-        if not self.exists(job_id):
+        停下來後馬上刪除檔案；跑完的那一刻不發「跑完」事件（見 _run 的 finally）。
+        前三步任何一步失敗（審查 F2：原本只記 log、照樣刪資料夾、回 204，之後再也沒有人能清）：三步都試過之後
+        丟 DeleteIncomplete，工作資料夾留著、仍標記為刪除中（對外不存在）；再呼叫一次 delete() 從頭重做（每一步都可以重做），
+        沒有人再送刪除時，purge_expired() 也會重試。"""
+        if not self.deletable(job_id):
             return
         with self.lock:
             # 先標記：從這一刻起，流水線的下一個階段不會開始、_run 的 finally 不發事件、API 當作不存在
             self.deleting.add(job_id)
-            running = job_id in self.running
+            self.forgotten.discard(job_id)
+        failed: list[str] = []
         for step, fn in (("帳本", lambda: self._forget_learning(job_id, "delete")),
                          ("花費帳本", lambda: self.cost_ledger().mark_deleted(job_id)),
                          ("回饋資料庫", lambda: self.forget_dataset(job_id))):
             try:
                 fn()
-            except Exception as e:  # noqa: BLE001 —— 一步失敗不擋下一步；工作照樣刪
-                log.error("刪除工作時清%s失敗（%s）。", step, type(e).__name__)
+            except Exception as e:  # noqa: BLE001 —— 一步失敗不擋下一步（能清的先清）；最後回報沒做完
+                log.error("刪除工作時清%s失敗（%s）；工作資料夾先留著，之後會再試。", step, type(e).__name__)
+                failed.append(step)
+        if failed:
+            raise DeleteIncomplete("、".join(failed))
+        with self.lock:
+            self.forgotten.add(job_id)
+            running = job_id in self.running  # 還在跑：交給 _run 的 finally 刪（它看到 forgotten 才刪）
         if not running:
-            with self.lock:
-                running = job_id in self.running  # 清帳本的這段時間裡被排進去跑了：交給 _run 的 finally 刪
-            if not running:
-                self._remove(job_id)
+            self._remove(job_id)
 
     def _remove(self, job_id: str) -> None:
         shutil.rmtree(self.root / job_id, ignore_errors=True)
         with self.lock:
             self.progress.pop(job_id, None)
             self.deleting.discard(job_id)
+            self.forgotten.discard(job_id)
             self.waiting.pop(job_id, None)
 
     def purge_expired(self, now: Optional[float] = None) -> list[str]:
         now = now or time.time()
         removed = []
-        for d in self.root.iterdir():
+        for d in list(self.root.iterdir()):  # 先列好：迴圈裡會刪資料夾
             if self.feedback_root is not None and d.resolve() == self.feedback_root.resolve():
                 continue  # 回饋資料庫是使用者同意保存的資料，不跟著工作過期
             state = d / "job.json"
             if d.name in self.running:
+                continue
+            if d.name in self.deleting and d.name not in self.forgotten:
+                # 之前的刪除沒做完（清學習紀錄失敗）、也沒有人再送刪除：在這裡重試，不論過期與否；還是失敗就下次再試
+                try:
+                    self.delete(d.name)
+                    removed.append(d.name)
+                except DeleteIncomplete:
+                    pass
                 continue
             if not state.exists():
                 # 沒有 job.json 的工作目錄（例如刪除工作的同時有回答寫進來，留下 labels/）：超過保留期限也一起刪

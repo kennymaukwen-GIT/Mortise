@@ -47,7 +47,7 @@
   結束碼：沒有超過門檻的退步是 0；有是 1；檔案讀不到或格式不對是 2；--strict-exam 而考卷不同是 3。可以直接接 CI。
 
 五、逐題逐項比較（--exact、--no-regress；學習系統的關卡與「改了框架、輸出一個位元都沒變」的驗收用）
-  只比內容指標（CONTENT_METRICS：成績單與評測模組的指標表，去掉計時指標 seconds_per_page 等），不取平均，每一題每一項各自比，
+  比計時指標（seconds_per_page、quad_ms 等，見 is_timing_metric）以外的所有指標，沒登記的指標也比；不取平均，每一題每一項各自比，
   只容許 1e-9 的浮點誤差。--exact 要恰好相同（缺題、多題、一邊有一邊沒有的指標、錯誤清單不同都算不同）；
   --no-regress 要新的不比舊的差（進步可以）；兩個一起用時，--enabled-groups 列的輸入分組裡的題目只要求不退步，其他題目要恰好相同。
   不同或退步時結束碼 1。--allow-missing 不影響這一段。
@@ -176,9 +176,10 @@ SC_METRICS: dict[str, Info] = {
     "seconds_per_page": Info("每頁處理時間", "秒", False, None),
 }
 DEFAULT_GATES = {k: v.gate for k, v in SC_METRICS.items() if v.gate is not None}
-# 內容指標（白名單）：同一個引擎、同一份考卷、同一台機器每跑一次都應該一模一樣的指標；compare --exact／--no-regress 只比這些。
-# 計時指標（單位是秒的，例如 seconds_per_page；以及 metrics 裡順手記下的 quad_ms 這類毫秒數）每跑一次都不同，不在白名單裡。
-# 白名單 = 成績單自己的指標表 ＋ 評測模組（metrics.py）的指標表，去掉單位是時間的。之後在這兩張表加的指標自動算內容指標。
+# 內容指標：同一個引擎、同一份考卷、同一台機器每跑一次都應該一模一樣的指標。
+# 計時指標（單位是秒的，例如 seconds_per_page；以及 metrics 裡順手記下的 quad_ms 這類毫秒數）每跑一次都不同。
+# CONTENT_METRICS = 成績單自己的指標表 ＋ 評測模組（metrics.py）的指標表，去掉單位是時間的（登記過的內容指標）。
+# compare --exact／--no-regress 比的是「計時指標以外的全部」（見 is_timing_metric），沒登記的指標也比，不會被悄悄略過。
 TIMING_UNITS = ("秒", "毫秒")
 CONTENT_METRICS: frozenset[str] = frozenset([k for k, i in SC_METRICS.items() if i.unit not in TIMING_UNITS]
                                             + [k for k, i in M.METRICS.items() if i.unit not in TIMING_UNITS])
@@ -196,6 +197,19 @@ def metric_info(name: str) -> Optional[Info]:
         return None
     unit = "比例" if m.unit == "比例" else m.unit
     return Info(m.label, unit, m.higher_is_better, None)
+
+
+_TIMING_NAME = re.compile(r"(_ms|_s|_sec|_secs|_seconds)$|^(seconds|ms)_")
+
+
+def is_timing_metric(name: str) -> bool:
+    """計時指標（compare --exact／--no-regress 不比）：登記在指標表的看單位（秒、毫秒）；
+    沒登記的看名稱（…_ms、…_s、…_seconds、seconds_…，例如 quad_ms）。其他一律當內容指標來比，
+    所以新加的指標忘了登記也不會被悄悄略過（審查 F9：以前只比白名單，沒登記的內容指標不同也照樣說「相同」）。"""
+    info = metric_info(name)
+    if info is not None:
+        return info.unit in TIMING_UNITS
+    return bool(_TIMING_NAME.search(name))
 
 
 # ====================================================================== 每一題的額外指標
@@ -754,7 +768,7 @@ def item_groups(ev: dict) -> tuple[str, ...]:
 
 def exact_compare(old: dict, new: dict, exact: bool = True, no_regress: bool = False, enabled_groups: Optional[list[str]] = None,
                   tol: float = EXACT_TOL) -> dict[str, Any]:
-    """逐題逐項比內容指標（CONTENT_METRICS；計時指標不比）。不取平均：每一題、每一個指標各自比。
+    """逐題逐項比計時指標以外的所有指標（is_timing_metric；CONTENT_METRICS 是其中登記過的）。不取平均：每一題、每一個指標各自比。
 
     - exact（--exact）：恰好相同（差的絕對值 ≤ tol）。一邊有、一邊沒有的指標，缺題、多題，錯誤清單不同，都算不同。
     - no_regress（--no-regress）：新的不比舊的差（依指標方向；容許 tol）。進步可以；舊的有、新的沒有的指標或題目、
@@ -787,7 +801,7 @@ def exact_compare(old: dict, new: dict, exact: bool = True, no_regress: bool = F
             continue
         a, b = eo.get("metrics") or {}, en.get("metrics") or {}
         seen |= set(a) | set(b)
-        for m in sorted((set(a) | set(b)) & CONTENT_METRICS):
+        for m in sorted(m for m in set(a) | set(b) if not is_timing_metric(m)):
             va, vb = a.get(m), b.get(m)
             oka, okb = _valid(va), _valid(vb)
             if not oka and not okb:
@@ -822,7 +836,7 @@ def exact_compare(old: dict, new: dict, exact: bool = True, no_regress: bool = F
             diffs.append({"kind": "gone_error", "key": f"{s}|{w}", "metric": None, "old": None, "new": None, "mode": "exact"})
     return {"mode": "+".join(n for n, on in (("exact", exact), ("no_regress", no_regress)) if on), "enabled_groups": sorted(enabled) if enabled is not None else None,
             "tol": tol, "items": len(ko), "item_modes": modes, "compared": compared, "differences": diffs, "ok": not diffs,
-            "not_compared": sorted(m for m in seen if m not in CONTENT_METRICS)}
+            "not_compared": sorted(m for m in seen if is_timing_metric(m))}
 
 
 def compare(old: dict, new: dict, gates: Optional[dict[str, str]] = None, allow_missing: bool = False, exact: bool = False,
@@ -981,7 +995,7 @@ def _render_exact(ex: dict, limit: int = 200) -> list[str]:
         L.append(f"- 啟用的分組：{groups}；只要求不退步的題目 {ex['item_modes'].get('no_regress', 0)} 題，要求恰好相同的 {ex['item_modes'].get('exact', 0)} 題")
     L.append(f"- 比了 {ex['items']} 題、{ex['compared']} 個（題目 × 指標）數字")
     if ex["not_compared"]:
-        L.append("- 沒有比的指標（計時指標，或不在內容指標白名單裡）：" + "、".join(ex["not_compared"]))
+        L.append("- 沒有比的指標（計時指標）：" + "、".join(ex["not_compared"]))
     if ex["ok"]:
         L += ["", "**逐題逐項：全部相同（或沒有退步）。**", ""]
         return L
