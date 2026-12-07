@@ -62,29 +62,80 @@ def test_written_chars_use_half_points_and_twips():
     assert abs(sum(a for _, a in ex2) - sum(a for _, a in wr2)) > 0.05  # 11.27 pt 寫成 11.5 個半點＋整數 twip 字距：寬度不同
 
 
+def _run_as(text: str, size: float, family: str) -> StyledRun:
+    font = FontChoice(family=exact(family, W), verification_family=family, is_substituted=False)
+    return StyledRun(text=text, font=font, size_pt=exact(size, W), color=Color(r=20, g=20, b=20))
+
+
+def _token_wraps(sp, chars, starts):
+    """wrap_window 的「每行第一個字」（字的序號）換成 _break_tokens 的單位序號（自動換行的那些）。"""
+    index: list[int] = []
+    DC._break_tokens(chars, index)
+    at = {c: t for t, c in enumerate(index)}
+    return {at[s] for s in starts[1:]}
+
+
 def test_break_interval_keeps_the_source_breaks_not_the_rounded_ones():
-    """⑤的字寬（PDF、SVG 也照它排）在 width 斷出原圖的斷行；寫入 Word 的字寬因為取整差一點，在同一個寬度會斷在別的地方。
-    範圍要照⑤的斷行算：在範圍中間，Word 的字寬斷出來的和⑤一樣（以前照寫入字寬的斷行算，把錯的斷行鎖住）。"""
+    """⑤的字寬（PDF、SVG 也照它排）在 width 斷出原圖的斷行；寫入 Word 的字寬因為半點字級、整數 twip 取整差一點，
+    在同一個寬度會斷在別的地方。範圍要照⑤的斷行算：在範圍中間，Word 的字寬斷出來的和⑤一樣（以前照寫入字寬的斷行算，把錯的斷行鎖住）。
+    字型用寫進 Word 也是同一個字型的（Arial），只看取整的差別。"""
+    from mortise.exporters.wrap_window import wrap_starts
+
     ctx = _ctx()
-    sp = StyledParagraph(id="p", runs=[_run(TEXT, 11.27)], source_line_count=4)
-    ex, wr = DC.written_chars(sp, ctx, FAM, exact=True), DC.written_chars(sp, ctx, FAM)
-    _need_font(ex)
-    t_ex, t_wr = DC._break_tokens(ex), DC._break_tokens(wr)
+    fam = "Arial"
+    sp = StyledParagraph(id="p", runs=[_run_as(TEXT, 11.27, fam)], source_line_count=4)
+    wr = DC.written_chars(sp, ctx, fam)
+    _need_font(wr)
+    if ctx.font_name(sp.runs[0].font, context_latin=fam, record=False) != fam or wrap_starts(sp.runs, 300.0, 0.0) is None:
+        pytest.skip("伺服器上找不到與 Arial 字寬相容的字型")
+    t_wr = DC._break_tokens(wr)
     found = None
     for w10 in range(1500, 4500):
         w = w10 / 10
-        a, b = DC._break_walk(t_ex, 0.0, width_pt=w)[3], DC._break_walk(t_wr, 0.0, width_pt=w)[3]
-        if a != b:
-            found = (w, a)
+        starts = wrap_starts(sp.runs, w, 0.0)
+        src = _token_wraps(sp, wr, starts)
+        if src != DC._break_walk(t_wr, 0.0, width_pt=w)[3]:
+            found = (w, src)
             break
     assert found is not None, "合成段落找不到取整後斷行不同的寬度"
     w, src_breaks = found
-    got = DC.break_interval(sp, w, ctx, FAM)
+    got = DC.break_interval(sp, w, ctx, fam)
     assert got is not None and got.lo < got.hi
     assert got.lines == len(src_breaks) + 1
     mid = (got.lo + got.hi) / 2
     assert DC._break_walk(t_wr, 0.0, width_pt=mid)[3] == src_breaks  # Word 在範圍中間照原圖斷行
     assert not (got.lo <= w < got.hi)  # 原本的寬度不在範圍裡：呼叫端（_break_safe_width）會縮窄或用右縮排
+    greedy = DC.break_interval(sp, w, ctx, fam, greedy=True)  # 檢查目前框寬用：Word 自己在 w 會怎麼排
+    assert greedy is not None and greedy.lo <= w < greedy.hi
+
+
+def test_break_interval_uses_the_settings_font_not_the_written_one():
+    """⑤用的字型（DejaVu Sans）和寫進 Word 的（Arial）不同：原圖的斷行要照⑤的字型找。
+    以前用寫入的字型配⑤的字級找，寫入的字型窄，排出來的斷行和⑤不同（合成資料：筆記照片 0.8 倍時一段 4 行排成 3 行，
+    「that」被當成該拉上第一行，Word 版面固定 12 行換行與原圖不同）。"""
+    from mortise.exporters.wrap_window import wrap_starts
+
+    ctx = _ctx()
+    sp = StyledParagraph(id="p", runs=[_run(TEXT, 11.0)], source_line_count=4)
+    wr = DC.written_chars(sp, ctx, FAM)
+    _need_font(wr)
+    if ctx.font_name(sp.runs[0].font, context_latin=FAM, record=False) == FAM:
+        pytest.skip("寫入的字型和⑤的相同：這個情況測不到")
+    w = None
+    for w10 in range(1500, 4500):
+        starts = wrap_starts(sp.runs, w10 / 10, 0.0)
+        if starts is not None and len(starts) == 4:
+            w = w10 / 10 + 2.0
+            break
+    assert w is not None
+    starts = wrap_starts(sp.runs, w, 0.0)
+    src = _token_wraps(sp, wr, starts)
+    t_wr = DC._break_tokens(wr)
+    assert DC._break_walk(t_wr, 0.0, width_pt=w)[3] != src  # 寫入的字型窄：在同一個寬度斷在別的地方
+    got = DC.break_interval(sp, w, ctx, FAM)
+    assert got is not None and got.lines == len(starts)
+    if got.lo < got.hi:
+        assert DC._break_walk(t_wr, 0.0, width_pt=(got.lo + got.hi) / 2)[3] == src
 
 
 # ---------- 2. ⑤照原圖斷行加寬 ----------
@@ -121,6 +172,24 @@ def test_snap_size_happens_in_the_anchor_scale():
     # 使用者把頁面放大 1.3 倍：原本是 8.5 pt，放大後是 11.05 pt，不該在新的尺度吸到 11
     assert s5._snap_size(8.5 * 1.3, c, src, step, scale=1.3).value == pytest.approx(11.05)
     assert s5._snap_size(8.5 * 0.71, c, src, step, scale=0.71).value == pytest.approx(8.5 * 0.71)
+
+
+def test_single_line_cells_get_wrap_room_without_moving_the_text():
+    """格子裡都是單行的字：不決定位置的那一邊的邊距縮小 0.25 個字高（置中兩邊各半），給目標軟體的字寬差一點空間；
+    原圖兩行以上的格子不動（多出的寬度可能把下一行的字拉上來）。"""
+    c = Config.load().section("settings")
+    room = 0.25 * 20.0
+
+    def cell(align, lines=1):
+        return [StyledParagraph(id="p", runs=[_run("2.60", 20.0)], align=align, source_line_count=lines)]
+
+    m = [1.0, 10.0, 0.0, 10.0]
+    assert s5._cell_wrap_room(cell(Align.CENTER), m, c) == pytest.approx([1.0, 10.0 - room / 2, 0.0, 10.0 - room / 2])
+    assert s5._cell_wrap_room(cell(Align.RIGHT), m, c) == pytest.approx([1.0, 10.0, 0.0, 10.0 - room])
+    assert s5._cell_wrap_room(cell(Align.LEFT), m, c) == pytest.approx([1.0, 10.0 - room, 0.0, 10.0])
+    assert s5._cell_wrap_room(cell(Align.LEFT, lines=2), m, c) == m
+    tight = [0.0, 1.0, 0.0, 1.0]
+    assert s5._cell_wrap_room(cell(Align.CENTER), tight, c) == pytest.approx([0.0, 0.0, 0.0, 0.0])  # 兩邊一樣多，字仍在正中間
 
 
 def test_default_table_border_follows_only_the_user_resize():
@@ -175,6 +244,17 @@ def test_big_photo_render_pixels_are_capped_after_a_resize():
     w_px = sp.page_width_pt.value * dpi / 72.0
     h_px = w_px * sp.aspect_ratio
     assert w_px * h_px <= cap * 1.001
+
+
+def test_anchor_prefers_the_page_estimate_when_recorded():
+    """②把自己推定的頁寬記在 PageSpec.estimated_width_pt 時（已請②加這個欄位），⑦以它為基準：使用者確認②預選的尺寸
+    （頁寬相同、只是來源變成使用者）時渲染解析度不變，分數不會只因按了「確認」就變；改成別的尺寸時像素數不變。"""
+    cfg = Config.load()
+    for k in (1.0, 1.3):
+        sp = _spec(1367, 632, 841.9 * k, source=Provenance.USER)
+        sp.estimated_width_pt = 841.9
+        assert s7.anchor_width_pt(sp, cfg) == pytest.approx(841.9)
+        assert s7.verify_dpi(100.0, _page(sp), sp, cfg) == pytest.approx(100.0 / k)
 
 
 def test_pdf_anchor_is_the_pdf_box_after_a_resize():

@@ -876,10 +876,18 @@ def _photo_size(info: dict, sizes: dict, user_wh: Optional[tuple[float, float]],
              "allow_snap": bool(info.get("allow_snap", True)), "unsure_reason": info.get("unsure_reason", "")}
     if info.get("line_pitch_px"):
         hints["line_pitch_px"] = info["line_pitch_px"]
-    if cues is not None:
-        hints["scale_cues"] = cues
-        hints["scale_trusted"] = getattr(cues, "dpi", None) is not None  # 掃描器 dpi：可信的絕對尺度
     table, priors = _photo_sizes(sizes, c)
+    if cues is not None:
+        # 掃描器 dpi 只有在「像素 ÷ dpi」剛好吻合某個規格（dpi_match_rel 之內，預設 1.5%）時才是可信的絕對尺度（不必請使用者確認）。
+        # 不吻合（例如手機掃描 App 標 300 dpi、像素卻是任意裁出來的；或紙本來就不是標準尺寸）就不用這個 dpi，照一般照片處理
+        # （審查：300 dpi、寬 190 mm 的整頁圖以前被悄悄判成 B5、信心 0.989、不問）。
+        if getattr(cues, "dpi", None) is not None:
+            match = _dpi_standard_match(cues, table)
+            if match:
+                hints["scale_trusted"] = True
+            else:
+                info["scale_cues"] = cues = _drop_dpi(cues)
+        hints["scale_cues"] = cues
     params = {"auto_accept": float(c.get("size_auto_accept", 0.6))}
     if priors:
         params["size_priors"] = priors
@@ -888,6 +896,35 @@ def _photo_size(info: dict, sizes: dict, user_wh: Optional[tuple[float, float]],
     d["target_aspect"] = (d.get("work_aspect") or d["aspect"]) if d["snapped"] else None
     d["auto_accept"] = params["auto_accept"]
     return d
+
+
+def _dpi_standard_match(cues, table: dict) -> str:
+    """掃描 dpi 推得的頁面寬高（像素 ÷ dpi）和規格表裡某個尺寸（含轉 90° 的方向）的寬、高都相差在 dpi_match_rel 之內 → 回傳名稱，否則空字串。"""
+    import math
+
+    d = getattr(cues, "dpi", None)
+    if not d:
+        return ""
+    rel = float((cues.params or {}).get("dpi_match_rel", 0.015))
+    w = float(d["width_pt"])
+    h = float(cues.page_px[1]) / float(d["dpi"]) * 72.0
+    for name, (sw, sh) in table.items():
+        for a, b in ((sw, sh), (sh, sw)):
+            if abs(math.log(w / a)) <= rel and abs(math.log(h / b)) <= rel:
+                return name
+    return ""
+
+
+def _drop_dpi(cues):
+    """不採用掃描 dpi（推得的大小不是常見規格）：回傳去掉 dpi 線索的複本，另記下原本的 dpi 與推得的大小（摘要與備註用）。"""
+    import dataclasses
+
+    d = cues.dpi
+    w_mm = float(d["width_pt"]) * 25.4 / 72.0
+    h_mm = float(cues.page_px[1]) / float(d["dpi"]) * 25.4
+    note = f"檔案標的 {float(d['dpi']):g} dpi 換算成 {w_mm:.0f} × {h_mm:.0f} mm，不是常見規格，所以不採用（當成一般照片，請你確認尺寸）"
+    return dataclasses.replace(cues, dpi=None, dpi_rejected={"dpi": float(d["dpi"]), "width_mm": round(w_mm, 1), "height_mm": round(h_mm, 1)},
+                               notes=list(cues.notes) + [note])
 
 
 def _standard_name(w: float, h: float, table: dict, tol_pt: float = 1.5) -> str:
@@ -1128,6 +1165,9 @@ def _size_note(d: dict, info: dict) -> str:
         lead = "照片裡找不到紙的邊緣，但整張圖的長寬比剛好符合常見規格，可能是掃描 App 裁好的頁面；"
     elif info.get("kind") == "whole":
         lead = "整張圖就是頁面；"
+    rej = getattr(info.get("scale_cues"), "dpi_rejected", None)
+    if rej:
+        lead += f"檔案標的 {rej['dpi']:g} dpi 換算成 {f(rej['width_mm'])} × {f(rej['height_mm'])} mm，不是常見規格，所以沒有照 dpi；"
     if d.get("snapped") and d.get("confirm_reason") == "same_shape":
         # 長寬比相同的尺寸有好幾個（A3、A4、A5…）：照片量不出實際大小，一律請使用者確認
         others = [x.name for x in (d.get("family_sizes") or []) if x.name != d["name"]][:5]

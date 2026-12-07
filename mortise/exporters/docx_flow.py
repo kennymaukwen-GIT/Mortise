@@ -1077,7 +1077,7 @@ class _FlowLayout:
             # 在原圖框寬排出來的行數就和原圖不同（⑤沒能照原圖斷行加寬、或寫入的字型比較寬）：改看目前的可用寬度（Word 換行時再扣 m）；
             # 也不同就不改：那是錯的斷行的範圍，縮進去會把錯的斷行鎖死（合成資料：two_column_notes.pdf 原尺寸 Word 可重排 14 行換行錯，
             # 0.925 → 0.486）
-            got = break_interval(sp, room - rp - m, self.ctx, latin)
+            got = break_interval(sp, room - rp - m, self.ctx, latin, greedy=True)
         if got is None or got.lines != target:
             return None
         lo, hi = got.lo, got.hi

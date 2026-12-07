@@ -73,15 +73,30 @@ DEFAULT_PARAMS: dict[str, Any] = {
     "text_min_ink_px": 12.0,  # 內文墨水高度至少幾個像素（攤平後的頁面原解析度）才用字的大小（初始值：1～2 像素的模糊在這以下會讓字級多估 20% 以上）
     "text_full_row_frac": 0.005,  # 一列的墨水量至少是最多那列的這個比例才算這一行的墨水高度（初始值；原本 3% 會漏掉下伸部）
     "text_ink_em_latin": 0.93,  # 拉丁文字一行的墨水高度（上伸部頂到下伸部底）÷ 字級（初始值；合成調參組的照片 Liberation Serif、Carlito 量得中位數 0.93）
-    "text_ink_em_cjk": 0.93,  # 中日文一行的墨水高度（字身）÷ 字級（初始值；調參組的文泉驛正黑量得 0.96，保留組的 IPA 黑體 0.905，
-    # 常見中文字型的字身約佔字級的 0.88～0.96；取中間值，不照調參組的單一字型）
+    "text_ink_em_cjk": 0.96,  # 中日文一行的墨水高度（字身）÷ 字級（初始值；只用調參組的照片定：文泉驛正黑量得 0.96。
+    # 2026-12-07 修正：以前取調參組與保留組的中間值 0.93，等於拿保留組調參（審查指出），改回只用調參組。其他字型可能差 ±5%，算在 text_meas_sigma 裡）
     "text_cjk_core_ratio": 0.8,  # 核心高度 ÷ 墨水高度 至少這個就當中日文（初始值；合成頁面：拉丁 0.50～0.75、中日文 0.88～1.0）
     "text_meas_sigma": 0.08,  # 字級換算的量測誤差（對數；字型差異 ±5%＋模糊與門檻）（初始值）
     "text_px_sigma": 1.5,  # 另加 這個像素 ÷ 墨水高度 的誤差（字小時像素取整的影響）（初始值）
-    # 各種紙張的內文字級先驗（名稱去掉「直／橫」→ [中位數 pt, 對數標準差]）（初始值；工程判斷，沒有真實照片統計）：
-    #   A4、Letter：Word 預設（英文 Calibri 11 pt；繁中 12 pt、簡中五號 10.5 pt，需查證）→ 11 pt；公文、考卷常用 12～16 pt → σ 0.16
+    # 「字是直的」判斷（頁面轉了 90°、或直排）：在字的遮罩上比較「整列沒有墨水」與「整欄沒有墨水」的比例（橫排的字行與行之間有空白列）。
+    # 整欄空白的比例比整列空白多這個量以上，就當成字是直的，不用字的大小（初始值；合成頁面：橫排 列 0.25～0.5、欄 0.0～0.1）
+    "text_vertical_margin": 0.08,
+    # 字級的「寬的成分」（2026-12-07 審查修正）：每種紙張都可能有大字（海報、公告、公文 16 pt、手寫字），也可能縮印成小字，
+    # 這些情況字級跟紙張大小沒有固定關係。似然 =（1 − ε）× 該紙張的一般文件字級（下面的先驗）＋ ε × 在 [下限, 上限] pt 之間對數均勻。
+    # 以前只有一般文件那一項，A4 上 20 pt 的手寫字會被當成「A6 上的 10 pt」而信心 0.8 以上猜 A6（審查的 108 張合成照片裡 A4 從 11/11 掉到 6/11）。
+    # ε 是工程判斷（沒有真實照片統計），用調參組決定（見回報）。
+    "text_broad_weight": 0.3,  # ε（初始值）
+    "text_broad_range": [6.0, 48.0],  # 寬的成分的字級範圍（pt）（初始值）
+    # 「軟的」線索（字的大小、字級格點、邊界：都是「一般文件大概長這樣」的統計推論，彼此相關、而且先驗沒有真實統計）的對數似然再乘這個（溫度的倒數），
+    # 避免把不確定的推論說得很有把握（初始值；調參組上信心值最可靠的值，見回報）。物理量測（對焦距離、打孔、掃描 dpi）不乘。
+    "soft_scale": 0.7,
+    # 各種紙張的內文字級先驗（名稱去掉「直／橫」→ [中位數 pt, 對數標準差]）（初始值；**沒有來源、待真實統計**：是工程判斷，
+    # 沒有任何真實照片或文件的字級統計；之後要用真實照片、或使用者在「這張紙是哪個尺寸？」按鈕上的選擇回填）：
+    #   A4、Letter：常見文書軟體的預設內文字級在 10.5～12 pt 之間（例如英文版 Word 的 11 pt；中文版與新的預設字型 Aptos 的字級需查證）→ 11 pt、σ 0.16
     #   A5、B5：小冊子、講義、課本 → 10～10.5 pt；A6：便條、小卡 → 9 pt；
     #   A3、8 開：海報、放大影印、考卷 → 14 pt、σ 0.3（很寬）；B4：考卷 → 12 pt
+    # 照這組先驗與照片的 A4 先驗權重 6 倍（page_size.photo_size_priors），預選的決策邊界（換算成「如果是 A4，內文是幾 pt」；乾淨頁面、
+    # 只用字的大小）見 docs/architecture/README.md「照片的頁面尺寸」：大約 A4 內文看起來 ≥ 15 pt 才會改預選 A5，B5 實際上不會被預選。
     "text_size_priors": {
         "A4": [11.0, 0.16], "Letter": [11.0, 0.16], "Legal": [11.0, 0.18], "A5": [10.0, 0.16], "B5（JIS）": [10.5, 0.16],
         "16 開": [10.5, 0.16], "A6": [9.0, 0.2], "A3": [14.0, 0.3], "B4（JIS）": [12.0, 0.22], "8 開": [14.0, 0.3],
@@ -106,20 +121,35 @@ DEFAULT_PARAMS: dict[str, Any] = {
     "focus_apple_sigma": 0.3,  # Apple FocusDistanceRange 的基本誤差（對數）（初始值）
     "focus_min_m": 0.05,  # 對焦距離合理範圍（公尺）
     "focus_max_m": 5.0,
+    # 對焦距離是「錯的值」的機率（初始值）：EXIF 寫的距離可能不是到紙面（對焦在別處、相機寫的是估計值），範圍內但錯的值
+    # 以前會把錯的尺寸推到信心 0.95 以上（審查：寫入 2.0 m → 推得紙寬 1351 mm，A3 信心 0.97）。似然 =（1 − ε）× 常態 ＋ ε × 對數均勻
+    "focus_outlier": 0.25,
+    "focus_outlier_range_mm": [40.0, 1500.0],  # 「錯的值」推得的頁寬範圍（mm，對數均勻）（初始值）
     # ---- (e) 打孔 ----
     "hole_band": 0.16,  # 在頁面四邊各取這個比例（佔頁寬）寬的帶狀區找孔（初始值）
     # 孔距（mm、權重）：ISO 838 兩孔 80 mm。美式三孔（相鄰 4¼ 吋 = 108 mm）偵測時找的是「對稱於邊中點的一對」，
     # 會是外側兩孔（8½ 吋 = 215.9 mm），孔距 ÷ 孔徑（約 8 mm）≈ 27 超出偵測範圍，所以不列（初始值）
     "hole_spacings_mm": [[80.0, 1.0]],
     "hole_sigma": 0.025,  # 孔距推得頁寬的誤差（對數；±0.5 mm 公差＋量測）（初始值）
-    "hole_false_rate": 0.15,  # 找到的「孔」其實不是打孔的機率（初始值）
+    # 找到的「孔」其實不是打孔的機率（初始值；2026-12-07 從 0.15 提高：真實照片裡有打孔的紙很少，偵測到的多半是誤判
+    # （審查的 108 張合成照片誤判 2 張、實作者的 48 張誤判 1 張），陽性預測值不高）
+    "hole_false_rate": 0.5,
+    "hole_min_circularity": 0.85,  # 孔的圓度 4πA ÷ 周長² 至少這個（初始值；實心方塊約 0.785、圓約 0.9）
+    "hole_max_fill": 1.1,  # 孔的面積最多是 π(直徑/2)² 的這個倍數（初始值；實心方塊是 1.27 倍）
+    "hole_clear": 0.5,  # 孔的周圍（孔緣往外這個倍數的直徑）不能有別的墨水（打孔在邊界的空白處；項目符號、字旁邊一定有字）（初始值；
+    # ISO 838 孔心離邊 12 mm、孔徑 6 mm，孔緣到 15 mm，0.5 倍＝再往外 3 mm：內文左邊界 18 mm 以內的頁面量不到孔）
     # ---- (f) 掃描 dpi ----
     "dpi_scanner_values": [150, 200, 240, 300, 400, 600, 1200],
     "dpi_sigma": 0.015,
     "dpi_match_rel": 0.015,  # dpi 推得的頁寬和某個規格相差在這之內才算可信（初始值）
     # ---- 合併 ----
-    "weights": {"text_size": 1.0, "font_grid": 0.5, "margin": 0.5, "focus": 1.0, "holes": 1.0, "dpi": 1.0},
+    # 權重 0 的線索照量（記在摘要裡）但不計分。2026-12-07 審查修正：字級格點、邊界、打孔在兩組獨立的合成照片上都沒有幫助
+    # （實作者的保留組：只有字高 44.4%、加邊界 41.7%；審查的 108 張：只有字高前兩名 62.5%、全部 53.6%），先關掉（初始值），
+    # 等真實照片驗證；打孔關掉時連量都不量（省時間）。
+    "weights": {"text_size": 1.0, "font_grid": 0.0, "margin": 0.0, "focus": 1.0, "holes": 0.0, "dpi": 1.0},
 }
+
+SOFT_CUES = ("text_size", "font_grid", "margin")  # 乘 soft_scale 的線索
 
 
 def _p(params: Optional[dict]) -> dict:
@@ -165,15 +195,19 @@ class ScaleCues:
     focus: Optional[dict] = None  # {"width_mm": 推得的頁寬, "sigma": 對數誤差, "source": "SubjectDistance"…, "distance_m": …}
     holes: Optional[dict] = None  # {"spacing_frac": 孔距 ÷ 頁寬, "n": 孔數, "edge": "left"…, "diam_frac": 孔徑 ÷ 頁寬}
     dpi: Optional[dict] = None  # {"dpi": …, "width_pt": 推得的頁寬}
+    dpi_rejected: Optional[dict] = None  # 不採用的掃描 dpi（推得的大小不是常見規格；②填）：{"dpi", "width_mm", "height_mm"}
     seconds: float = 0.0
     params: dict = field(default_factory=dict, repr=False)
     notes: list[str] = field(default_factory=list)
 
     # ------------------------------------------------------------------ 打分
     def informative(self) -> bool:
+        """有沒有「會計分」的線索（權重 0 的線索只記錄、不算）。"""
         p = self.params or _p(None)
-        text = bool(self.body_em_px) and float(self.body_ink_px or 0.0) >= float(p["text_min_ink_px"])
-        return text or any(x is not None for x in (self.margin_frac, self.focus, self.holes, self.dpi))
+        wts = p["weights"]
+        text = bool(self.body_em_px) and float(self.body_ink_px or 0.0) >= float(p["text_min_ink_px"]) and float(wts.get("text_size", 1.0)) > 0
+        other = [(self.margin_frac, "margin"), (self.focus, "focus"), (self.holes, "holes"), (self.dpi, "dpi")]
+        return text or any(x is not None and float(wts.get(k, 1.0)) > 0 for x, k in other)
 
     def parts(self, w_pt: float, h_pt: float, name: str, slide: bool) -> dict[str, float]:
         """各線索的對數似然（未乘權重）。沒有量到的線索不列。"""
@@ -191,7 +225,17 @@ class ScaleCues:
         text_ok = bool(self.body_em_px) and float(self.body_ink_px or 0.0) >= float(p["text_min_ink_px"])
         if text_ok:
             pt = self.body_em_px * w_pt / pw
-            out["text_size"] = _lognorm(pt, float(pri_mu), math.hypot(float(pri_s), meas))
+            # 混合分布：（1 − ε）× 這種紙的一般文件字級 ＋ ε × 寬的成分（大字、手寫、縮印：字級跟紙張大小沒有固定關係）
+            eps = float(p["text_broad_weight"])
+            lo, hi = (float(v) for v in p["text_broad_range"])
+            narrow = _lognorm(pt, float(pri_mu), math.hypot(float(pri_s), meas))
+            broad = -math.log(math.log(hi / lo))
+            if pt < lo or pt > hi:  # 範圍外平滑地變小（不要一刀切）
+                broad += -0.5 * (math.log(pt / (lo if pt < lo else hi)) / 0.15) ** 2
+            if eps <= 0:
+                out["text_size"] = narrow
+            else:
+                out["text_size"] = _logsumexp([math.log(1 - eps) + narrow, math.log(eps) + broad]) if eps < 1 else broad
         if text_ok and len(self.sizes_em_px) >= 2:
             out["font_grid"] = self._grid(w_pt / pw, meas, p)
         if self.margin_frac is not None and not slide:
@@ -206,7 +250,11 @@ class ScaleCues:
             comps.append(math.log(1 - dw) + _lognorm(m_mm, float(bm), float(bs)))
             out["margin"] = _logsumexp(comps)
         if self.focus is not None:
-            out["focus"] = _lognorm(w_pt * MM_PER_PT, float(self.focus["width_mm"]), float(self.focus["sigma"]))
+            # 混合分布：（1 − ε）× 常態（對焦距離是對的）＋ ε × 對數均勻（錯的值：對焦在別處、估計值）
+            eps = float(p["focus_outlier"])
+            lo, hi = (float(v) for v in p["focus_outlier_range_mm"])
+            good = _lognorm(w_pt * MM_PER_PT, float(self.focus["width_mm"]), float(self.focus["sigma"]))
+            out["focus"] = _logsumexp([math.log(1 - eps) + good, math.log(eps) - math.log(math.log(hi / lo))]) if 0 < eps < 1 else good
         if self.holes is not None:
             sp_mm = float(self.holes["spacing_frac"]) * w_pt * MM_PER_PT
             fr = float(p["hole_false_rate"])
@@ -221,9 +269,10 @@ class ScaleCues:
     def loglik(self, w_pt: float, h_pt: float, name: str, slide: bool) -> tuple[float, list[str]]:
         """候選尺寸（寬、高 pt、名稱、是不是簡報類）的對數似然（依權重合併）與白話說明。"""
         p = self.params or _p(None)
-        parts = self.parts(w_pt, h_pt, name, slide)
         wts = p["weights"]
-        total = sum(float(wts.get(k, 1.0)) * v for k, v in parts.items())
+        parts = {k: v for k, v in self.parts(w_pt, h_pt, name, slide).items() if float(wts.get(k, 1.0)) > 0}
+        soft = float(p["soft_scale"])
+        total = sum(float(wts.get(k, 1.0)) * v * (soft if k in SOFT_CUES else 1.0) for k, v in parts.items())
         why = []
         pw = float(self.page_px[0]) if self.page_px and self.page_px[0] else 0.0
         if "text_size" in parts and pw:
@@ -273,6 +322,10 @@ class ScaleCues:
             out["holes"] = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.holes.items()}
         if self.dpi:
             out["dpi"] = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in self.dpi.items()}
+        if getattr(self, "dpi_rejected", None):
+            out["dpi_rejected"] = dict(self.dpi_rejected)
+        if self.notes:
+            out["notes"] = list(self.notes)[:4]
         return out
 
 
@@ -297,10 +350,11 @@ def measure(page: np.ndarray, params: Optional[dict] = None, *, exif_focus: Opti
             _measure_text(a, cues, p)
         except Exception as e:  # noqa: BLE001 —— 量不到就沒有這個線索，不中斷②
             cues.notes.append(f"字的大小量不到（{type(e).__name__}）")
-        try:
-            _measure_holes(a, cues, p)
-        except Exception as e:  # noqa: BLE001
-            cues.notes.append(f"打孔量不到（{type(e).__name__}）")
+        if float(p["weights"].get("holes", 0.0)) > 0:  # 打孔預設關閉（權重 0）：不量，省時間
+            try:
+                _measure_holes(a, cues, p)
+            except Exception as e:  # noqa: BLE001
+                cues.notes.append(f"打孔量不到（{type(e).__name__}）")
     if exif_focus:
         cues.focus = dict(exif_focus)
     if dpi and not camera:
@@ -338,6 +392,11 @@ def _measure_text(gray: np.ndarray, cues: ScaleCues, p: dict) -> None:
     lut[1:][keep] = 1
     clean = lut[lab]
     if int(keep.sum()) < 6:
+        return
+    vert = _text_vertical(clean, p)
+    if vert is not None:
+        # 字是直的（頁面轉了 90°、或直排）：底下的量法是一行一行橫著量的，量到的是亂的（審查：A4 兩欄頁轉 90° 字高 −27%、被當成中文），不用
+        cues.notes.append(f"字看起來是直的（整欄空白 {vert[1]:.2f}、整列空白 {vert[0]:.2f}），不用字的大小")
         return
     kx = max(3, int(round(0.012 * gw)))
     closed = cv2.morphologyEx(clean, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (kx, 1)))
@@ -423,6 +482,37 @@ def _measure_text(gray: np.ndarray, cues: ScaleCues, p: dict) -> None:
             cues.margin_frac = (left, right)
 
 
+def _text_vertical(clean: np.ndarray, p: dict) -> Optional[tuple[float, float]]:
+    """字是不是直的（頁面轉了 90°、或直排）。橫排的字：行與行之間有整列空白（直條裡量），整欄空白很少（同一條橫帶裡有好幾行，
+    字與字的空隙很少剛好對齊）；直的字相反。在字的範圍裡切 4 條直條、4 條橫帶，各量「空白列（欄）佔的比例」取中位數。
+    是直的就回傳（空白列比例、空白欄比例），不是就 None。"""
+    ys, xs = np.nonzero(clean)
+    if ys.size < 200:
+        return None
+    y0, y1 = (int(v) for v in np.percentile(ys, [1, 99]))
+    x0, x1 = (int(v) for v in np.percentile(xs, [1, 99]))
+    sub = clean[y0:y1 + 1, x0:x1 + 1]
+    if sub.shape[0] < 30 or sub.shape[1] < 30:
+        return None
+
+    def empty_frac(m: np.ndarray) -> float:
+        """m 切成 4 條直條，各條的逐列墨水量，在這條自己的墨水範圍裡「整列沒墨水」的比例（中位數）。"""
+        fr = []
+        edges = np.linspace(0, m.shape[1], 5).astype(int)
+        for i in range(4):
+            prof = m[:, edges[i]:edges[i + 1]].sum(axis=1)
+            nz = np.nonzero(prof)[0]
+            if nz.size < 10:
+                continue
+            fr.append(float(np.mean(prof[nz[0]:nz[-1] + 1] == 0)))
+        return float(np.median(fr)) if fr else 0.0
+
+    rows, cols = empty_frac(sub), empty_frac(sub.T)
+    if cols > rows + float(p["text_vertical_margin"]) and cols > 0.15:
+        return rows, cols
+    return None
+
+
 def _measure_holes(gray: np.ndarray, cues: ScaleCues, p: dict) -> None:
     """頁面四邊的帶狀區找打孔（和紙不同色的圓，成對、等距、對稱於邊的中點）。找到就記下孔距佔頁寬的比例。"""
     import cv2
@@ -453,7 +543,19 @@ def _measure_holes(gray: np.ndarray, cues: ScaleCues, p: dict) -> None:
             d = (bw + bhh) / 2.0
             if not (0.012 * gw <= d <= 0.07 * gw) or not (0.75 <= bw / max(bhh, 1) <= 1.33):
                 continue
-            if area < 0.7 * math.pi * (d / 2) ** 2:
+            disk = math.pi * (d / 2) ** 2
+            if area < 0.7 * disk or area > float(p["hole_max_fill"]) * disk:  # 實心方塊的面積是圓的 1.27 倍
+                continue
+            comp = (lab[by:by + bhh, bx:bx + bw] == j).astype(np.uint8)
+            cnts, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            per = sum(cv2.arcLength(cc, True) for cc in cnts)
+            if per <= 0 or 4 * math.pi * area / per ** 2 < float(p["hole_min_circularity"]):  # 圓度：方塊、字塊不是孔
+                continue
+            # 孔在邊界的空白處：孔緣往外 hole_clear 倍直徑內不能有別的墨水（項目符號「●」、字旁邊一定有字）
+            r = int(math.ceil(float(p["hole_clear"]) * d)) + 1
+            ry0, ry1, rx0, rx1 = max(0, by - r), min(m.shape[0], by + bhh + r), max(0, bx - r), min(m.shape[1], bx + bw + r)
+            ring = lab[ry0:ry1, rx0:rx1]
+            if np.any((ring != 0) & (ring != j)):
                 continue
             cx, cy = float(cen[j][0]), float(cen[j][1])
             # 離邊距離（沿邊的法向）與沿邊的位置

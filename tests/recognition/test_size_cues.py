@@ -213,16 +213,42 @@ def test_margin_likelihood_prefers_common_defaults():
     assert m["A4 直"] > m["A5 直"] and m["A4 直"] > m["A3 直"]
 
 
+HOLES_ON = {"weights": {"holes": 1.0}}  # 打孔預設關閉（權重 0、不量）：測試時打開
+
+
 def test_holes_found_and_give_absolute_scale():
-    """ISO 838 兩孔（孔距 80 mm）：在 A5 上找得到，孔距換算後 A5 的似然遠高於 A4（孔是絕對尺度）。"""
-    page = _page(148, 210, 10.5, long_px=1600, seed=5, holes=True)
-    cues = sc.measure(page)
+    """ISO 838 兩孔（孔距 80 mm）：打開打孔線索時，在 A5 上找得到，孔距換算後 A5 的似然高於 A4（孔是絕對尺度）；
+    「不是打孔」的機率給 0.5（真實照片裡有打孔的紙很少，偵測到的可能是誤判），所以差距有上限。預設關閉時不量。"""
+    page = _page(148, 210, 10.5, long_px=1600, seed=5, holes=True, margin_mm=25.4)  # 孔緣到內文要留白（孔周圍不能有墨水）
+    cues = sc.measure(page, HOLES_ON)
     assert cues.holes is not None and cues.holes["edge"] == "left"
     assert cues.holes["spacing_frac"] == pytest.approx(80 / 148, rel=0.03)
     h5 = cues.parts(*SIZES["A5 直"], "A5 直", False)["holes"]
     h4 = cues.parts(*SIZES["A4 直"], "A4 直", False)["holes"]
-    assert h5 - h4 > 5.0
-    assert sc.measure(_page(148, 210, 10.5, long_px=1600, seed=5)).holes is None  # 沒打孔就不亂找
+    assert 2.0 < h5 - h4 < 5.0
+    assert sc.measure(_page(148, 210, 10.5, long_px=1600, seed=5, margin_mm=25.4), HOLES_ON).holes is None  # 沒打孔就不亂找
+    assert sc.measure(page).holes is None  # 預設關閉：不量
+
+
+@pytest.mark.parametrize("kind", ["square", "dense_block", "bullet"])
+def test_holes_reject_squares_blocks_and_bullets(kind):
+    """打孔的位置（離左邊 12 mm、上下對稱、間距 80 mm）放的不是圓孔：實心方塊（面積是圓的 1.27 倍、圓度 0.785）、
+    密排的粗線字塊、後面接著字的項目符號「●」（孔周圍不能有別的墨水）→ 都不能當成打孔（審查：以前三種都被當成孔）。"""
+    s = 6.0  # 像素／mm
+    a = np.full((int(297 * s), int(210 * s), 3), 246, np.uint8)
+    cx, r = int(12 * s), int(3 * s)
+    for yy in (297 / 2 - 40, 297 / 2 + 40):
+        cy = int(yy * s)
+        if kind == "square":
+            cv2.rectangle(a, (cx - r, cy - r), (cx + r, cy + r), (30, 30, 30), -1)
+        elif kind == "dense_block":
+            for k in range(-r, r, 3):
+                cv2.line(a, (cx - r, cy + k), (cx + r, cy + k), (20, 20, 20), 1)
+                cv2.line(a, (cx + k, cy - r), (cx + k, cy + r), (20, 20, 20), 1)
+        else:
+            cv2.circle(a, (cx, cy), r, (30, 30, 30), -1, lineType=cv2.LINE_AA)
+            cv2.putText(a, "item text here", (cx + 2 * r, cy + r), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (30, 30, 30), 2)
+    assert sc.measure(a, HOLES_ON).holes is None
 
 
 def test_focus_width_from_subject_distance_pinhole():
@@ -291,15 +317,84 @@ def test_decide_same_shape_always_confirms_even_when_sure():
     assert d["work_aspect"] == pytest.approx(math.sqrt(2), rel=0.002)
 
 
-def test_decide_text_cue_moves_preselect_within_family():
-    """內文 12 pt 的 A5 → 預選 A5（仍然要確認）；同樣的量測，A3 那一端（字很小）→ 不會選到 A6。"""
+def test_decide_text_cue_reorders_buttons_but_keeps_a4():
+    """字的大小只是「一般文件大概多大字」的推論（先驗沒有真實統計，大字的 A4 也很常見），所以保守：
+    內文 12 pt 的 A5（換算到 A4 是 17 pt）→ 仍然預選 A4（一定要確認），但 A5 排第二個按鈕、A4 的信心值降下來。
+    （2026-12-07 審查修正前會預選 A5；同樣的量測也會把 20 pt 的大字 A4 猜成 A6，信心 0.8 以上。）"""
     cues = _cues_for(SIZES["A5 直"][0], 12.0, margin_mm=15.0, sizes_pt=(16.0,))
     d = _decide(210 / 148, _a_family_hints(cues))
-    assert d["name"] == "A5 直" and d["confirm"] and d["confirm_reason"] == "same_shape"
-    assert d["choices"][0].name == "A5 直"
-    # 線索只在家族內重新分配：吸附與否、家族之間的比較不變
     d0 = _decide(210 / 148, _a_family_hints())
+    assert d["name"] == "A4 直" and d["confirm"] and d["confirm_reason"] == "same_shape"
+    assert [c.name for c in d["choices"][:2]] == ["A4 直", "A5 直"]
+    assert d["confidence"] < d0["confidence"] - 0.1  # 字不像 A4 的一般文件：A4 的把握度明顯變低
+    # 線索只在家族內重新分配：吸附與否、家族之間的比較不變
     assert d["snapped"] == d0["snapped"] and {c.name for c in d["choices"]} == {c.name for c in d0["choices"]}
+
+
+def test_decide_a5_10pt_preselects_a4_with_a5_in_top_two():
+    """決策邊界（審查要求寫明）：A5 小冊子常見的 10 pt 內文（換算到 A4 是 14.1 pt）→ 預選 A4，A5 在按鈕前兩名。"""
+    cues = _cues_for(SIZES["A5 直"][0], 10.0)
+    d = _decide(210 / 148, _a_family_hints(cues))
+    assert d["name"] == "A4 直" and d["confirm"] is True
+    assert "A5 直" in [c.name for c in d["choices"][:2]]
+
+
+@pytest.mark.parametrize("body_pt", [16.0, 20.0, 24.0])
+def test_decide_big_text_a4_is_not_confidently_called_small(body_pt):
+    """大字的 A4（公告、公文、手寫，16～24 pt）：不能高信心地猜成 A5、A6（審查：20 pt 的手寫 A4 以前被猜成 A6、信心 0.81）。"""
+    cues = _cues_for(SIZES["A4 直"][0], body_pt)
+    d = _decide(297 / 210, _a_family_hints(cues))
+    assert d["name"] == "A4 直" and d["confirm"] is True
+    assert max(c.confidence for c in d["choices"] if c.name != "A4 直") < 0.3
+
+
+@pytest.mark.parametrize("a", [1.36, 1.39, 1.40, 1.41, 1.43, 1.46])
+@pytest.mark.parametrize("body_pt", [9.0, 14.0, 22.0])
+def test_scale_cues_never_change_the_verdict(a, body_pt):
+    """尺度線索只在家族裡挑大小：吸附、分不出來（ambiguous）、只是接近（near）這些判斷和沒有線索時一樣
+    （審查：以前線索把 A4 的信心值從 0.22 分到 0.09，就從「分不出來、先用 A4」變成不吸附）。"""
+    hints = {"aspect_error": 0.012 * a, "aspect_error_wide": 0.04 * a, "wide_weight": 0.2}
+    d0 = _decide(a, hints)
+    d = _decide(a, {**hints, "scale_cues": _cues_for(SIZES["A4 直"][0], body_pt), "page_px": (1400, 1980)})
+    assert d["verdict"] == d0["verdict"] and d["snapped"] == d0["snapped"]
+    if d0["snapped"]:
+        fam = {c.name for c in d0["family_sizes"]} or {d0["name"]}
+        assert d["name"] in fam
+
+
+def test_decide_near_lists_the_whole_family():
+    """四角沒把握（不吸附、只是接近 A4）：按鈕列出整個 √2 家族（審查：以前只列前幾名，A6 常不在按鈕裡）。"""
+    a = 297 / 210
+    d = _decide(a, {"aspect_error": 0.006 * a, "aspect_error_wide": 0.03 * a, "wide_weight": 0.08, "allow_snap": False,
+                    "unsure_reason": "測試"})
+    assert d["verdict"] == "near" and not d["snapped"] and d["confirm"] is True
+    names = [c.name for c in d["choices"]]
+    assert names[0] == "A4 直" and set(ISO_A) <= set(names)
+
+
+def test_vertical_text_is_not_measured():
+    """頁面轉了 90°（字是直的）：一行一行橫著量的字高是亂的，不用（審查：以前量到 −27%、還被當成中文）。轉 180° 照常量。"""
+    page = _page(210, 297, 11.0, long_px=1800, seed=21)
+    up = sc.measure(page)
+    side = sc.measure(np.ascontiguousarray(np.rot90(page)))
+    flip = sc.measure(np.ascontiguousarray(np.rot90(page, 2)))
+    assert up.body_em_px and flip.body_em_px == pytest.approx(up.body_em_px, rel=0.05)
+    assert side.body_em_px is None and any("直的" in n for n in side.notes)
+    assert not side.informative()
+
+
+def test_focus_outlier_cannot_push_a_wrong_size():
+    """對焦距離寫錯（範圍內但錯的值：推得紙寬 1351 mm，遠超過任何候選）：混合分布的「錯的值」成分讓它幾乎不影響結果
+    （審查：以前 A3 信心 0.97）；推得的寬度在候選附近時照樣有用。"""
+    c = sc.ScaleCues(page_px=(1400, 1980), params=sc._p(None))
+    c.focus = {"width_mm": 1351.0, "sigma": 0.25, "source": "SubjectDistance"}
+    ll = {n: c.loglik(*SIZES[n], n, False)[0] for n in ("A3 直", "A4 直", "A5 直")}
+    assert max(ll.values()) - min(ll.values()) < 0.2
+    d = _decide(297 / 210, _a_family_hints(c, page_px=(1400, 1980)))
+    assert d["name"] == "A4 直" and d["confidence"] < 0.7
+    c.focus = {"width_mm": 150.0, "sigma": 0.25, "source": "SubjectDistance"}
+    ll = {n: c.loglik(*SIZES[n], n, False)[0] for n in ("A3 直", "A4 直", "A5 直")}
+    assert ll["A5 直"] > ll["A4 直"] > ll["A3 直"]
 
 
 def test_decide_trusted_dpi_does_not_ask():
@@ -324,19 +419,57 @@ def test_decide_nonstandard_not_snapped_and_asks():
 # ---------------------------------------------------------------- ② 端到端（只跑①②）
 
 
-def test_a5_photo_with_clear_text_preselects_a5(tmp_path):
-    """A5 小冊子（內文 12 pt、標題 18 pt、邊界 15 mm）拍成照片：預選 A5，但長寬比和 A4 相同，一定請使用者確認。"""
+def test_a5_photo_with_clear_text_lists_a5_second(tmp_path):
+    """A5 小冊子（內文 12 pt、標題 18 pt、邊界 15 mm）拍成照片：長寬比和 A4 相同，一定請使用者確認；
+    字的大小只排按鈕順序（保守，見 test_decide_text_cue_reorders_buttons_but_keeps_a4）：預選 A4，A5 是第二個按鈕。
+    （2026-12-07 審查修正：期望從「預選 A5」改成這樣；以前的設定在獨立的合成照片上把大字的 A4 猜成 A5、A6。）"""
     page = _page(148, 210, 12.0, heading_pt=18.0, margin_mm=15.0, long_px=1800, seed=11)
     img, *_ = _photo(page, 11)
     spec = _run(tmp_path, img, "a5.jpg", f35=26)
-    assert spec.size_name == "A5 直"
-    w, h = _mm(spec)
-    assert w == pytest.approx(148, abs=1) and h == pytest.approx(210, abs=1)
+    assert spec.size_name == "A4 直"
     assert spec.size_confirm is True and spec.size_confirm_reason == "same_shape"
-    assert spec.size_choices[0]["name"] == "A5 直"
-    assert {c["name"] for c in spec.size_choices} >= {"A4 直", "A3 直", "A5 直"}
+    assert [c["name"] for c in spec.size_choices[:2]] == ["A4 直", "A5 直"]
+    assert {c["name"] for c in spec.size_choices} >= {"A4 直", "A3 直", "A5 直", "A6 直", "B5 直（JIS）"}
     assert spec.size_cues.get("body_em_frac") and spec.size_cues.get("script") == "latin"
     assert "請確認" in " ".join(spec.notes)
+
+
+def _scan_jpeg(path: Path, w_mm: float, dpi: int = 300) -> None:
+    """整頁掃描影像（長寬比 √2、沒有相機 EXIF、檔案標 dpi）：寬 w_mm、白紙上有虛構內文。"""
+    h_mm = w_mm * math.sqrt(2)
+    pg = _page(w_mm, h_mm, 11.0, long_px=int(round(h_mm * dpi / 25.4)), seed=3)
+    pg = np.clip(pg.astype(np.float32) + np.random.default_rng(1).normal(0, 4, pg.shape), 0, 255).astype(np.uint8)
+    Image.fromarray(pg).save(path, "JPEG", quality=90, dpi=(dpi, dpi))
+
+
+def _run_file(tmp_path: Path, path: Path):
+    cfg = _cfg()
+    store = Store(tmp_path / (path.stem + "-job"))
+    doc = s1_input.run(path, path.name, Intent(), cfg, store)
+    return s2_page.run(doc, 0, cfg, [], store)
+
+
+@pytest.mark.parametrize("w_mm", [190.0, 230.0])
+def test_scan_dpi_not_matching_a_standard_is_not_trusted(tmp_path, w_mm):
+    """掃描檔標 300 dpi，但像素 ÷ dpi 換算成 190 mm、230 mm 寬（不是任何規格）：dpi 不可信（手機掃描 App 常這樣），
+    照一般照片處理，一定請使用者確認，不能悄悄套成 B5、A4（審查：以前信心 0.989、不問）。"""
+    p = tmp_path / f"scan{int(w_mm)}.jpg"
+    _scan_jpeg(p, w_mm)
+    spec = _run_file(tmp_path, p)
+    assert spec.size_confirm is True
+    assert spec.page_width_pt.confidence < 0.9
+    assert spec.size_cues.get("dpi") is None
+    assert spec.size_cues.get("dpi_rejected", {}).get("width_mm") == pytest.approx(w_mm, rel=0.01)
+    assert "dpi" in " ".join(spec.notes)
+
+
+def test_scan_dpi_matching_a5_is_trusted(tmp_path):
+    """同樣的掃描檔，寬 148 mm（剛好是 A5）：dpi 可信，判成 A5、不必問。"""
+    p = tmp_path / "scan148.jpg"
+    _scan_jpeg(p, 148.0)
+    spec = _run_file(tmp_path, p)
+    assert spec.size_name == "A5 直" and spec.size_confirm is False
+    assert spec.size_cues.get("dpi") and not spec.size_cues.get("dpi_rejected")
 
 
 def test_photo_without_cues_defaults_to_a4_and_asks(tmp_path):

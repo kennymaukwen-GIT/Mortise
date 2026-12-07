@@ -14,7 +14,7 @@ from ..config import Config
 from ..pipeline.store import Store
 
 NAME = "s6"
-VERSION = "5"  # 5：Word 斷行安全寬度改照原圖斷行、可重排的邊界照旋轉後的範圍
+VERSION = "6"  # 5：Word 斷行安全寬度改照原圖斷行、可重排的邊界照旋轉後的範圍；6：原圖斷行改用⑤的字型找（docx_common._source_wraps）
 
 # 格式 → 輸出器模組（mortise.exporters 底下的模組名稱）
 EXPORTERS: dict[OutputFormat, str] = {

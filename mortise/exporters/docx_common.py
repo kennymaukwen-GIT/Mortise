@@ -2030,21 +2030,58 @@ class BreakInterval:
         return iter((self.lo, self.hi))
 
 
-def _break_tokens(chars: list[tuple[str, float]]) -> list[tuple[str, float]]:
-    """把逐字寬度切成可以斷行的單位：w＝一個字（拉丁字母連成的字、或一個中日韓文字）、s＝空白、n＝強制換行。"""
+def _break_tokens(chars: list[tuple[str, float]], index: Optional[list[int]] = None) -> list[tuple[str, float]]:
+    """把逐字寬度切成可以斷行的單位：w＝一個字（拉丁字母連成的字、或一個中日韓文字）、s＝空白、n＝強制換行。
+    index 有給時，依序填入每個單位第一個字在 chars 裡的序號（給 _source_wraps 把「每行第一個字」換成單位的序號）。"""
     tokens: list[tuple[str, float]] = []
-    word = 0.0
-    for ch, w in chars:
+    word, w0 = 0.0, 0
+    for i, (ch, w) in enumerate(chars):
         if ch == "\n" or ch.isspace() or ord(ch) >= 0x2E80:
             if word:
                 tokens.append(("w", word))
+                if index is not None:
+                    index.append(w0)
                 word = 0.0
             tokens.append(("n" if ch == "\n" else ("s" if ch.isspace() else "w"), w))
+            if index is not None:
+                index.append(i)
         else:
+            if not word:
+                w0 = i
             word += w
     if word:
         tokens.append(("w", word))
+        if index is not None:
+            index.append(w0)
     return tokens
+
+
+def _source_wraps(sp: StyledParagraph, chars: list[tuple[str, float]], width_pt: float, scale: float) -> Optional[set[int]]:
+    """⑤、可編輯 PDF、SVG 在 width_pt（已乘 scale）的斷行位置，換成 _break_tokens 的單位序號（自動換行的那些）。
+    斷行用⑤的成品字型與⑤的字級（exporters/wrap_window.wrap_starts，與⑤照原圖斷行加寬框時用的相同），不是寫進 Word 的字型：
+    寫入的字型（例如 Arial）配上緊縮字距只是「整段平均」和⑤的字一樣寬，逐行的寬度不一樣，用它斷行可能比原圖少一行
+    （合成資料：筆記照片 0.8 倍時一段 4 行的字，⑤排 4 行，用寫入的字型排 3 行，「that」被當成該拉上第一行，
+    斷行安全寬度於是把錯的斷行當目標，Word 版面固定 12 行換行與原圖不同）。
+    量不到⑤的字型、在字中間斷行、或段落裡有強制換行以外的分行字元時回傳 None（呼叫端退回舊的作法）。"""
+    from .wrap_window import wrap_starts
+
+    if any(ch in " \x0b" for r in sp.runs for ch in r.text):
+        return None
+    starts = wrap_starts(sp.runs, width_pt / scale if scale > 0 else width_pt, sp.first_line_indent_pt)
+    if starts is None:
+        return None
+    index: list[int] = []
+    tokens = _break_tokens(chars, index)
+    at = {c: t for t, c in enumerate(index)}
+    wraps: set[int] = set()
+    for s in starts[1:]:
+        if s >= len(chars) or (s > 0 and chars[s - 1][0] == "\n"):
+            continue  # 強制換行後的第一個字（或段尾）：不是自動換行
+        t = at.get(s)
+        if t is None or tokens[t][0] != "w":
+            return None
+        wraps.add(t)
+    return wraps
 
 
 def _break_walk(tokens: list[tuple[str, float]], first: float, width_pt: Optional[float] = None,
@@ -2072,22 +2109,38 @@ def _break_walk(tokens: list[tuple[str, float]], first: float, width_pt: Optiona
     return max(lo, x + off), hi, lines, wraps
 
 
-def break_interval(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str, spacing: Optional[list[int]] = None) -> Optional[BreakInterval]:
+def break_interval(sp: StyledParagraph, width_pt: float, ctx: Ctx, latin: str, spacing: Optional[list[int]] = None,
+                   greedy: bool = False) -> Optional[BreakInterval]:
     """這段在 width_pt（已乘 ctx.scale）裡的斷行位置，以及寫進 Word 之後（字寬見 written_chars）保持這些斷行位置的寬度範圍。
     回傳 BreakInterval（lo, hi, lines）：換行寬度在 lo 以上、hi 以下時，Word 的斷行位置都和這裡一樣；lines＝行數（含強制換行）。
     lo＝最長一行的寬（行尾空白不算，首行縮排、懸掛縮排算進去）；hi＝自動換行的各行裡「這一行＋空白＋下一個字」最窄的寬（沒有自動換行時是無限大）。
 
-    斷行位置用⑤的字寬（不取整的字級，written_chars 的 exact）在 width_pt 貪婪斷行：⑤把框寬定在「用這個字寬斷行會和原圖一樣」的地方
-    （s5_settings._fit_source_breaks），PDF、SVG 也照這個字寬排，所以這就是原圖的斷行。寬度範圍則用寫進檔案的字寬（半點字級、整數 twip 字距）算。
+    斷行位置是⑤、PDF、SVG 在 width_pt 的斷行（_source_wraps：⑤的成品字型與⑤的字級）：⑤把框寬定在「用這個字寬斷行會和原圖一樣」的地方
+    （s5_settings._fit_source_breaks），所以這就是原圖的斷行。寬度範圍則用寫進檔案的字寬（半點字級、整數 twip 字距）算。
     以前斷行位置也用寫進檔案的字寬找：取整讓一行短了 0.16 pt，下一個字「剛好放得下」，於是把錯的斷行（English 被拉上一行）當成目標鎖住
-    （合成資料：shot144tag_slide 原尺寸 Word 版面固定 0.958 → 0.879）。
-    寫進檔案的字寬排不出這些斷行時（lo ≥ hi，取整差太多），退回用寫進檔案的字寬貪婪斷行的範圍。spacing 是每個文字段的字距（twip）。量不到字型回傳 None。"""
-    exact = written_chars(sp, ctx, latin, spacing, exact=True)
+    （合成資料：shot144tag_slide 原尺寸 Word 版面固定 0.958 → 0.879）；後來改用寫入的字型配⑤的字級（written_chars 的 exact），
+    但寫入的字型和⑤的字逐行寬度不同，仍會排出比原圖少一行的斷行（見 _source_wraps）。量不到⑤的字型時才退回這個作法。
+    寫進檔案的字寬排不出這些斷行時（lo ≥ hi，取整差太多），退回用寫進檔案的字寬貪婪斷行的範圍。spacing 是每個文字段的字距（twip）。量不到字型回傳 None。
+    greedy=True：不找⑤的斷行，直接用寫進檔案的字寬在 width_pt 貪婪斷行，也就是「Word 在這個寬度會怎麼排」（呼叫端檢查目前的框寬用）。"""
     chars = written_chars(sp, ctx, latin, spacing)
-    if exact is None or chars is None:
+    if chars is None:
         return None
     first = sp.first_line_indent_pt * ctx.scale
-    ex_tokens, tokens = _break_tokens(exact), _break_tokens(chars)
+    tokens = _break_tokens(chars)
+    if greedy:
+        lo, hi, n, _ = _break_walk(tokens, first, width_pt=width_pt)
+        return BreakInterval(lo, hi, n)
+    wraps = _source_wraps(sp, chars, width_pt, ctx.scale)
+    if wraps is not None:
+        lo, hi, n, _ = _break_walk(tokens, first, starts=wraps)
+        if lo < hi:
+            return BreakInterval(lo, hi, n)
+        lo, hi, n, _ = _break_walk(tokens, first, width_pt=width_pt)
+        return BreakInterval(lo, hi, n)
+    exact = written_chars(sp, ctx, latin, spacing, exact=True)
+    if exact is None:
+        return None
+    ex_tokens = _break_tokens(exact)
     if len(ex_tokens) == len(tokens):
         _, _, lines, wraps = _break_walk(ex_tokens, first, width_pt=width_pt)
         lo, hi, n, _ = _break_walk(tokens, first, starts=wraps)

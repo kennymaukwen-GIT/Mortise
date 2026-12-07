@@ -34,7 +34,7 @@ from ..tools.fonts import has_cjk, verification_font
 from ..tools.units import to_pt
 
 NAME = "s5"
-VERSION = "7"  # 7：頁面大小不影響結果的審查修正（原圖斷行的加寬方式、基準頁寬的框線與字級吸附）
+VERSION = "8"  # 7：頁面大小不影響結果的審查修正（原圖斷行的加寬方式、基準頁寬的框線與字級吸附）；8：單行格子留換行空間（_cell_wrap_room）
 
 _APPS = [
     ("powerpoint", "powerpoint"), ("impress", "libreoffice_impress"), ("keynote", "keynote"), ("google slides", "google_slides"),
@@ -676,6 +676,7 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
                     m = _top_margin_from_baseline(sps[0], par_src[0][0][0], top * w, b * w, w, check_box=ruled)
                     if m is not None:
                         v_align, margins[0], margins[2] = "top", m, 0.0
+            margins = _cell_wrap_room(sps, margins, c)
         else:
             v_align, margins = "top", [0.0, 0.0, 0.0, 0.0]
         for k, (sp, (p_lines, _, pitch)) in enumerate(zip(sps, par_src)):
@@ -809,6 +810,36 @@ def _snap_down(v: float, c: dict) -> float:
     step = float(c["size_snap_step_pt"])
     snapped = int(v / step) * step
     return float(snapped) if v - snapped <= float(c.get("size_snap_max_rel", 0.1)) * v else round(v, 2)
+
+
+def _cell_wrap_room(sps: list[StyledParagraph], margins: list[float], c: dict) -> list[float]:
+    """格子裡都是單行的段落時，把「不決定字的位置」那一邊的左右邊距縮小 table_cell_wrap_room_em 個字高（最少縮到 0），
+    給目標軟體的字寬差一點空間，單行的字才不會被折成兩行。
+
+    為什麼：置中、靠右的格子，左右邊距是量到的「字到框線的距離」，可用寬度剛好等於原圖墨跡的寬，⑤又把字級縮到剛好放得下
+    （_fit_cell_paragraph），所以字和可用寬度之間一點空間都沒有；LibreOffice 排 PowerPoint 表格時差 0.1 pt 就把「2.60」折成「2.6／0」，
+    整列變高、下面每一列都往下移。差的是取整的零頭，所以同一張照片只因頁面大小不同就時折時不折
+    （合成資料：價目表照片 PowerPoint 只在原尺寸不折，0.8、1.3、1.9 倍都折，分數 0.37 ↔ 0.25）。
+    縮的是不決定位置的那一邊：靠左的格子縮右邊距、靠右的縮左邊距、置中的兩邊各縮一半（字仍在正中間），字的位置與字級都不變。
+    原圖有兩行以上的段落不縮：多出來的寬度可能把下一行的字拉上來。用字高的比例，與頁面大小無關。"""
+    room_em = float(c.get("table_cell_wrap_room_em", 0.25))
+    texts = ["".join(r.text for r in sp.runs) for sp in sps if sp.runs]
+    if room_em <= 0 or not texts or any(sp.source_line_count > 1 for sp in sps) or any("\n" in t for t in texts):
+        return margins
+    aligns = {sp.align for sp in sps if sp.runs}
+    if len(aligns) != 1:
+        return margins
+    room = room_em * max(rn.size_pt.value for sp in sps for rn in sp.runs)
+    align = aligns.pop()
+    out = list(margins)
+    if align == Align.RIGHT:
+        out[3] = max(0.0, out[3] - room)
+    elif align == Align.CENTER:
+        cut = min(room / 2, out[1], out[3])
+        out[1], out[3] = out[1] - cut, out[3] - cut
+    else:
+        out[1] = max(0.0, out[1] - room)
+    return out
 
 
 def _fit_cell_paragraph(sp: StyledParagraph, p_lines: list[TextLine], joiners: list[str], inner_w: float, w: float, c: dict) -> StyledParagraph:

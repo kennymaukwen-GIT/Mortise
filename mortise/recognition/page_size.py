@@ -445,6 +445,13 @@ def decide(
         out["confirm"], out["confirm_reason"], out["scale_trusted"] = True, "low_confidence", False
     if len(out["family_sizes"]) >= 2:
         out["choices"] = list(out["family_sizes"])
+    elif lead is not None and sum(1 for c in cands_all if c.family == lead.family) >= 2:
+        # 沒吸附（四角沒把握、或長寬比差了一點），但最接近的規格屬於「長寬比相同、有好幾個大小」的家族：按鈕列出整個家族
+        # （審查：以前只列信心值前幾名，30 張沒吸附的照片裡正確答案只有 15 張在按鈕裡），後面再加其他家族裡還算可能的（最多 2 個）
+        fam = sorted([c for c in cands_all if c.family == lead.family], key=lambda c: (c.name != lead.name, -c.confidence))
+        rest = [c for c in sorted(cands_all, key=lambda c: -c.confidence)
+                if c.family != lead.family and c.confidence >= float(p["choice_min_conf"])][:2]
+        out["choices"] = fam + rest
     else:
         lst = [lead] if lead is not None else []
         for c in sorted(cands_all, key=lambda c: -c.confidence):
@@ -498,6 +505,18 @@ def _decide_core(
     q["prior_mode"] = "size"
     q.setdefault("p_nonstandard_prior", p["p_nonstandard_photo"])
     cands = infer_size(a, sizes, hints, q)
+    # 尺度線索只在家族裡重新分配（A4 ↔ A5），不該改變「吸附、分不出來、只是接近」這些判斷。這些判斷用到單一規格的信心值門檻
+    # （ambiguous_min_conf 等），所以用「沒有尺度線索時」的信心值判斷（plain），選定家族之後才用尺度線索挑家族裡的哪一個。
+    # （2026-12-07 審查修正：以前尺度線索把 A4 的信心值從 0.22 分到 0.09，A4 就從「分不出來、先用 A4」變成不吸附。）
+    if hp.get("scale_cues") is not None:
+        h0 = {k: v for k, v in hp.items() if k not in ("scale_cues", "scale_trusted")}
+        plain = {c.name: c.confidence for c in infer_size(a, sizes, h0, q)}
+    else:
+        plain = {c.name: c.confidence for c in cands}
+
+    def pc(c: SizeCandidate) -> float:
+        return plain.get(c.name, c.confidence)
+
     out: dict = {"verdict": "nonstandard", "snapped": False, "name": "", "aspect": a, "candidates": cands[:5], "_all": cands,
                  "scale_observable": any(c.scale_evidence for c in cands)}
     if not cands:
@@ -523,13 +542,19 @@ def _decide_core(
     p_none = max(0.0, 1.0 - sum(fam.values()))
     top_f, top_fc = max(fam.items(), key=lambda kv: kv[1])
     members = sorted([c for c in cands if c.family == top_f], key=lambda c: -c.confidence)
-    best = members[0]
-    rel = rel_of(best)
+    best = members[0]  # 家族裡依尺度線索最像的（吸附時用它）
+    best0 = max(members, key=pc)  # 判斷用：沒有尺度線索時的第一名（家族裡先驗最高的）
+    rel = rel_of(best0)
 
     def closest(lst: list[SizeCandidate], band: float = 1e-3) -> SizeCandidate:
-        """長寬比最接近的；和最接近的相差不到 band 的（一樣近，例如 A3 與 A4；或差距小於量測誤差）取信心值高的。"""
+        """長寬比最接近的；和最接近的相差不到 band 的（一樣近，例如 A3 與 A4；或差距小於量測誤差）取信心值高的（沒有尺度線索時的）。"""
         r_min = min(rel_of(c) for c in lst)
-        return max((c for c in lst if rel_of(c) <= r_min + band), key=lambda c: c.confidence)
+        return max((c for c in lst if rel_of(c) <= r_min + band), key=pc)
+
+    def member(c: SizeCandidate, lim: float) -> SizeCandidate:
+        """c 所屬家族裡（長寬比相差 lim 以內的）依尺度線索最像的那一個（家族只有它一個就是它自己）。"""
+        mates = [x for x in cands if x.family == c.family and rel_of(x) <= lim]
+        return max(mates, key=lambda x: x.confidence) if mates else c
 
     nearest = closest(cands)
     out.update({"family": top_f, "family_confidence": float(top_fc), "p_nonstandard": float(p_none), "tolerance": float(tol),
@@ -549,15 +574,15 @@ def _decide_core(
         """c 是不是「可能的規格」（相差 lim 以內）：信心值夠高，或長寬比比最可能的規格明顯更接近、信心值也不太低。"""
         if rel_of(c) > lim:
             return False
-        if c.confidence >= float(p["ambiguous_min_conf"]):
+        if pc(c) >= float(p["ambiguous_min_conf"]):
             return True
-        return c.confidence >= float(p["ambiguous_closer_conf"]) and rel_of(c) <= rel - sig_n
+        return pc(c) >= float(p["ambiguous_closer_conf"]) and rel_of(c) <= rel - sig_n
 
     within = [c for c in cands if rel_of(c) <= tol]  # cands 已依信心值由高到低
     rival = {}  # 容許範圍內的其他家族（例如量到 1.400：A4 差 1.0%、5×7 吋相片差 0%）
     for c in within:
         if c.family != top_f:
-            rival[c.family] = rival.get(c.family, 0.0) + c.confidence
+            rival[c.family] = rival.get(c.family, 0.0) + pc(c)
     contested = (any(v >= float(p["ambiguous_alt_conf"]) for v in rival.values())
                  or any(c.family != top_f and plausible(c, tol) for c in within))
     if allow and top_fc >= float(p["snap_min_conf"]) and top_fc > p_none and rel <= tol and not contested:
@@ -574,7 +599,7 @@ def _decide_core(
     if allow and (top_fc < float(p["snap_min_conf"]) or contested) and p_none < float(p["ambiguous_max_none"]) and plaus:
         # 分不出來時用長寬比最接近的（不必為了套規格多拉伸工作影像）；差距小於量測誤差的幾個（例如名片 90 × 54 與 Legal 橫，
         # 長寬比只差 0.3%）分不出誰比較近，取信心值高的
-        pick = closest(plaus, tie)
+        pick = member(closest(plaus, tie), tol)  # 家族裡依尺度線索挑（沒有線索時就是先驗最高的）
         alts = [c.name for c in cands if c.name != pick.name and c.confidence >= 0.05][:3]
         why = f"長寬比 {a:.3f} 與「{pick.name}」相差 {pct(rel_of(pick))}，但在量測誤差內分不出" + (f"「{'」「'.join(alts)}」" if alts else "其他規格")
         if rel_of(pick) <= rel_of(nearest) + 1e-3:
@@ -595,11 +620,11 @@ def _decide_core(
         if not allow and rel <= lim:
             ref = best
         elif near_ok:
-            ref = closest(near_ok, tie)
+            ref = member(closest(near_ok, tie), lim)
         elif rel <= lim:
             ref = best
         elif rel_of(nearest) <= lim:
-            ref = nearest
+            ref = member(nearest, lim)
     w_pt = None
     page_px = hp.get("page_px")
     pitch = hp.get("line_pitch_px")

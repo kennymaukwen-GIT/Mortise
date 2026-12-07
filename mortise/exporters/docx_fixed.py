@@ -316,7 +316,7 @@ def _break_safe_width(item, paras, spacing, lefts: list[float], ww: float, ctx: 
         if got is None:
             return ww, none
         if got.lines != target:
-            got = break_interval(sp, ww - lf - m, ctx, latin, sv)  # 目前的框寬（Word 換行時再扣 m）
+            got = break_interval(sp, ww - lf - m, ctx, latin, sv, greedy=True)  # 目前的框寬（Word 換行時再扣 m）：Word 自己會怎麼排
             if got is None or got.lines != target:
                 per.append(None)
                 frozen = True

@@ -254,6 +254,9 @@ line_spacing_consistent_px = 0.3125  # 段內各行基線間距的差（工作�
                                      # 等於 PDF 工作影像 150 dpi 時的舊門檻 0.15 pt，原生 PDF 在原尺寸的判斷不變）
 table_border_min_pt = 0.25           # 量不到框線粗細時的預設框線（0.5 pt，跟著使用者改的頁面大小縮放）最細到這裡（初始值；
                                      # Word 框線最細就是 sz 2 = 0.25 pt；審查實測 300 dpi 掃描曾被縮成 0.16 pt，幾乎看不見）
+table_cell_wrap_room_em = 0.25       # 格子裡都是單行的字時，不決定位置的那一邊的左右邊距縮小這麼多個字高（_cell_wrap_room；初始值：
+                                     # 合成資料價目表照片的置中價格格，可用寬度比字還窄 0.1 pt，LibreOffice 排 PowerPoint 時把「2.60」折成兩行，
+                                     # 0.8、1.3、1.9 倍都折、原尺寸不折；0.25 個字高（25 pt 的字約 6 pt）遠大於取整的零頭，字的位置不變）
 
 [export]                             # ⑥ 輸出
 image_format = "png"
