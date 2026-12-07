@@ -320,9 +320,12 @@ def _key(pinned: dict, root: paths.Root, cfg: Any, upstream: Optional[dict]) -> 
         uk = "u:" + json.dumps(upstream, sort_keys=True, default=str)
         canary_key: tuple = ()
     else:
-        base = _upstream_base(cfg if cfg is not None else _default_cfg())
-        uk = "c:" + _cfg_digest(cfg if cfg is not None else _default_cfg())
-        canary_key = _stat_key(paths.canary_file(base["engine"], str(base.get("machine")), root)) if base.get("machine") else ()
+        try:
+            base = _upstream_base(cfg if cfg is not None else _default_cfg())
+            uk = "c:" + _cfg_digest(cfg if cfg is not None else _default_cfg())
+            canary_key = _stat_key(paths.canary_file(base["engine"], str(base.get("machine")), root)) if base.get("machine") else ()
+        except Exception:  # noqa: BLE001 —— 算不出上游：之後每個模型都當過期；下次呼叫會再試著算
+            uk, canary_key = "c:error", ("err",)
     return (str(paths._r(root).absolute()), pk, uk, _stat_key(paths.active_file(root)), _stat_key(paths.revoked_file(root)), canary_key)
 
 
