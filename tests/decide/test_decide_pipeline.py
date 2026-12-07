@@ -294,7 +294,7 @@ def test_trace_overhead_on_a_500_unit_page(plain, tmp_path):
     gc.collect()
     gc.freeze()
     try:
-        for attempt in range(3):  # 共用機器偶爾被別的程式搶：量不過就重量，最多 3 次；真的變慢的話 3 次都不會過
+        for attempt in range(5):  # 共用機器（虛擬機）偶爾整段變慢：量不過就重量，最多 5 次；真的變慢的話 5 次都不會過
             base, stage, per_page_ms = measure()
             print(f"500 段字：⑤ {base * 1000:.1f} ms、開追蹤的階段 +{stage * 100:.2f}%、含寫旁檔每頁 +{per_page_ms:.1f} ms"
                   f"（{units} 個單位，第 {attempt + 1} 次量）")
