@@ -10,15 +10,42 @@ export interface SwipeParams {
   flingSpeed: number;
   /** 快速一甩至少要移動這麼多像素（避免手指輕點被當成滑動）。 */
   flingMinPx: number;
+  /** 放手時的速度用放手前這麼多毫秒內的移動來算（手指先停一下再甩也算數；審查 2026-12-06：用整段平均時，停 150 ms 再甩不算）。 */
+  releaseWindowMs: number;
 }
 
-export const SWIPE_DEFAULTS: SwipeParams = { distanceShare: 0.3, flingSpeed: 0.6, flingMinPx: 24 };
+export const SWIPE_DEFAULTS: SwipeParams = { distanceShare: 0.3, flingSpeed: 0.6, flingMinPx: 24, releaseWindowMs: 100 };
 
 export interface SwipeMove {
   dx: number; // 往右為正（像素）
   dy: number; // 往下為正（像素）
   dtMs: number; // 從按下到放開的時間（毫秒）
   width: number; // 卡片寬度（像素）
+  /** 放手時的速度（像素／毫秒，往右、往下為正；releaseVelocity 算的）。沒有就用整段的平均速度。 */
+  vx?: number;
+  vy?: number;
+}
+
+/** 手指經過的一個點（像素、毫秒）。 */
+export interface SwipePoint {
+  x: number;
+  y: number;
+  t: number;
+}
+
+/** 放手時的速度：最後一個點和「放手前 windowMs 毫秒內最早的點」之間的平均（像素／毫秒）。
+ *  只看最後一小段，所以「先按住不動、再快速一甩」也量得到甩的那一下；只有一個點時是 0。 */
+export function releaseVelocity(points: SwipePoint[], windowMs: number = SWIPE_DEFAULTS.releaseWindowMs): { vx: number; vy: number } {
+  const n = points.length;
+  if (n < 2) return { vx: 0, vy: 0 };
+  const last = points[n - 1];
+  let first = points[n - 2];
+  for (let i = n - 2; i >= 0; i--) {
+    if (last.t - points[i].t > windowMs) break;
+    first = points[i];
+  }
+  const dt = Math.max(1, last.t - first.t);
+  return { vx: (last.x - first.x) / dt, vy: (last.y - first.y) / dt };
 }
 
 /** 主要的方向：橫向移動較多就看左右，否則看上下；往下不代表任何答案。 */
@@ -27,14 +54,16 @@ function direction(dx: number, dy: number): SwipeAnswer | null {
   return dy < 0 ? "skip" : null;
 }
 
-/** 放開手指時的決定：拖得夠遠（超過寬度的 30%）或甩得夠快就是那個方向的答案，否則 null（彈回）。 */
+/** 放開手指時的決定：拖得夠遠（超過寬度的 30%）或甩得夠快就是那個方向的答案，否則 null（彈回）。
+ *  「夠快」看的是放手時往那個方向的速度（vx、vy，見 releaseVelocity）與整段平均速度較快的那一個；往反方向收回不算甩。 */
 export function swipeDecision(m: SwipeMove, p: SwipeParams = SWIPE_DEFAULTS): SwipeAnswer | null {
   const dir = direction(m.dx, m.dy);
   if (!dir) return null;
   const dist = dir === "skip" ? -m.dy : Math.abs(m.dx);
   if (dist >= p.distanceShare * Math.max(1, m.width)) return dir;
-  const speed = dist / Math.max(1, m.dtMs);
-  if (dist >= p.flingMinPx && speed >= p.flingSpeed) return dir;
+  const average = dist / Math.max(1, m.dtMs);
+  const release = dir === "skip" ? -(m.vy ?? 0) : dir === "right" ? (m.vx ?? 0) : -(m.vx ?? 0);
+  if (dist >= p.flingMinPx && Math.max(average, release) >= p.flingSpeed) return dir;
   return null;
 }
 

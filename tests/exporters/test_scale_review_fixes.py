@@ -388,3 +388,13 @@ def test_pptx_position_credit_is_continuous():
     assert s7._position_credit(1.53, 1.5, 0.5) == pytest.approx(1.0 - 0.03 / 0.75)
     assert s7._position_credit(2.25, 1.5, 0.5) == 0.0
     assert s7._position_credit(1.6, 1.5, 0.0) == 0.0  # ramp 0：一刀切
+
+
+def test_pptx_rewrap_round_also_fixes_the_first_line_offset():
+    """斷行不對要加寬的同一輪也補第一行偏移：靠左補水平＋垂直，置中只補垂直；太小不補。"""
+    left = SimpleNamespace(paragraphs=[SimpleNamespace(align=Align.LEFT)])
+    center = SimpleNamespace(paragraphs=[SimpleNamespace(align=Align.LEFT), SimpleNamespace(align=Align.CENTER)])
+    assert s7._rewrap_offset(left, 0.4, -3.5, 0.3) == [0.4, -3.5]
+    assert s7._rewrap_offset(center, 2.0, -3.5, 0.3) == [0.0, -3.5]
+    assert s7._rewrap_offset(center, 2.0, 0.1, 0.3) is None  # 置中的水平偏移跟著行長變，不算
+    assert s7._rewrap_offset(left, 0.1, 0.1, 0.3) is None

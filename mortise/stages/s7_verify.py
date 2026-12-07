@@ -75,7 +75,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from ..artifacts import (
-    Correction, CorrectionSource, ElementList, ElementReport, FidelityReport, FieldStatus, Issue, Layout, OutputFile, OutputFormat,
+    Align, Correction, CorrectionSource, ElementList, ElementReport, FidelityReport, FieldStatus, Issue, Layout, OutputFile, OutputFormat,
     PageReport, PageSpec, Provenance, Severity, SourceDoc, StyledDoc, TextLine,
 )
 from ..config import Config
@@ -86,7 +86,7 @@ from ..verify import lines as line_check
 from . import s2_page, s3_recognize
 
 NAME = "s7"
-VERSION = "8"  # 8：渲染解析度與容許差以②推定的頁寬為基準（沒改尺寸時與以前相同）、短行疊字判斷
+VERSION = "9"  # 8：渲染解析度與容許差以②推定的頁寬為基準（沒改尺寸時與以前相同）、短行疊字判斷；9：PowerPoint 斷行修正同一輪補第一行偏移
 
 # 逐行文字對照的問題說明前面加的渲染來源
 _WHERE = {OutputFormat.PDF: "可編輯 PDF", OutputFormat.SVG: "SVG", OutputFormat.PPTX: "PowerPoint 經 LibreOffice 渲染",
@@ -406,6 +406,18 @@ def _pptx_page_score(p: PageReport, found, c, tol_scale: float = 1.0) -> float:
     good = sum(_position_credit(e.position_error_pt or 0.0, tol, ramp) for e in boxes if e.text_match and e.linebreak_match)
     text_score = good / len(boxes) if boxes else 1.0
     return (0.5 * p.target_similarity + 0.5 * text_score) * _line_factor(found)
+
+
+def _rewrap_offset(stb, dx: float, dy: float, fix_tol: float) -> Optional[list[float]]:
+    """PowerPoint 斷行不對、要加寬重試的同一輪，也把第一行的偏移補回去（回傳 [dx, dy]；太小不必補時回傳 None）。
+    文字框從上緣放第一行（first_baseline_pt），第一行基線的高度與在哪裡換行無關；水平偏移只有靠左的段落與換行無關
+    （置中、靠右的第一行位置跟著行長變，這時只補垂直）。
+    為什麼不等斷行對了再補：加寬幾次才對要看取整的零頭，同一張照片換頁面大小，有的倍率剛好在輪數用完前補到、有的沒有
+    （合成資料海報照片：只有 0.8 倍補到偏移 0.898，其他倍率留著 3.5 pt 的偏移 0.800）。"""
+    ddx = dx if all(p.align in (Align.LEFT, Align.JUSTIFY) for p in stb.paragraphs) else 0.0
+    if math.hypot(ddx, dy) <= fix_tol:
+        return None
+    return [round(ddx, 3), round(dy, 3)]
 
 
 def _position_credit(err: float, tol: float, ramp: float) -> float:
@@ -758,6 +770,13 @@ def _target_verify(rendered_pdf: bytes, specs, elements, layout, styled, pages, 
                                 field="pptx.width_adjust_pt", new_value=round(delta, 2), instruction="斷行與原圖不一致，調整文字框寬度後重試。",
                                 source=CorrectionSource.VERIFY, round=round_no + 1,
                             ))
+                            shift = _rewrap_offset(stb, dx, dy, fix_tol) if got else None
+                            if shift is not None:
+                                proposals.append(Correction(
+                                    id=f"v{round_no + 1}-{e.element_id}-offset", target_stage=6, target_step="s6.pptx", page_index=spec.page_index,
+                                    element_id=e.element_id, field="pptx.offset_pt", new_value=shift,
+                                    instruction="渲染後第一行基線與原圖有偏移，平移文字框補正。", source=CorrectionSource.VERIFY, round=round_no + 1,
+                                ))
                     elif pos is not None and pos > pos_tol:
                         issues.append(Issue(severity=Severity.WARNING, code="position_offset", element_id=e.element_id, message=f"位置與原圖相差 {pos:.1f} pt。"))
                     if breaks_ok and pos is not None and pos > fix_tol and round_no < c["max_rounds"]:
