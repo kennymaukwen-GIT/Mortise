@@ -10,15 +10,16 @@
   python -m mortise.eval calibrate 標註.jsonl [--stage 3] [--field font_size]
   python -m mortise.eval vector --out 輸出目錄 [--samples 真實樣本目錄] [--limit N] [--variants clean,jpeg,...] [--no-vtracer]
                          [--baseline 基準.json] [--save-baseline 基準.json]      描圖向量化評測
-  python -m mortise.eval scorecard [--quick] --out 目錄 [--jobs 2] [--seed 0] [--config 覆寫檔.toml]   引擎成績單（見 scorecard.py）
+  python -m mortise.eval scorecard [--quick] --out 目錄 [--jobs 2] [--seed 0] [--config 覆寫檔.toml] [--models 模型清單.json]
+                                                                                    引擎成績單（見 scorecard.py；預設不用任何模型）
   python -m mortise.eval scorecard compare 舊.json 新.json [--gate 指標=容許量 ...]          比較兩份成績單，退步超過門檻時結束碼 1
                          [--exact] [--no-regress] [--enabled-groups screenshot]   逐題逐項比內容指標；機器指紋不同時結束碼 3
-所有子命令一開始都把 MORTISE_PIPELINE_AI 預設成 off（評測不用流水線的 Claude；環境裡已經設了就照它）。
   python -m mortise.eval ocr-dataset --out 目錄 [--from-fixtures] [--pdf PDF ...] [--from-feedback 回饋來源 ...] [--include-unconsented]
                          文字辨識（PaddleOCR 辨識模型）訓練資料（見 ocr_dataset.py）
   python -m mortise.eval ocr-model 微調後.onnx --dict dict.txt --out 放回用.onnx   把字典寫進模型、檢查能不能用
   python -m mortise.eval feedback-import 匯出的.mortise-feedback.zip --store 回饋庫目錄      也接受網頁匯出的回饋包
 
+所有子命令一開始都把 MORTISE_PIPELINE_AI 預設成 off（評測不用流水線的 Claude；環境裡已經設了就照它）。
 樣本目錄的放法見 mortise/eval/runner.py 開頭的說明。
 """
 

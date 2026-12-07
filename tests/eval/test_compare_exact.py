@@ -310,14 +310,25 @@ def test_models_flag_is_wired_with_lazy_import(tmp_path, monkeypatch):
         cfg = real_load(cls, override)
         if "models" in kw:
             calls["models"] = kw["models"]
-            cfg.models = kw["models"]
+            object.__setattr__(cfg, "models", kw["models"])  # 判斷點框架交付後 Config 也許不讓直接指定
         return cfg
 
     monkeypatch.setattr(Config, "load", classmethod(fake_load))
+    # 引擎版本怎麼納入模型（-dm）由判斷點框架的任務驗（tests/test_engine_models.py）；這裡只驗「describe 拿到的是帶模型的 cfg」，
+    # 真正算版本時換回沒有模型的同一份設定，免得假的模型組碰到真的框架
+    from mortise import engine as E
+
+    real_describe = E.describe
+
+    def fake_describe(cfg=None):
+        calls["describe_models"] = getattr(cfg, "models", None)
+        return real_describe(Config(cfg.data) if cfg is not None else None)
+
+    monkeypatch.setattr(E, "describe", fake_describe)
     models = tmp_path / "active.json"
     models.write_text("{}", encoding="utf-8")
     card = S.run_scorecard(tmp_path / "out", "quick", jobs=1, items=[], outputs=["pdf"], models_path=models)
-    assert calls["path"] == str(models) and calls["models"] is fake_ms
+    assert calls["path"] == str(models) and calls["models"] is fake_ms and calls["describe_models"] is fake_ms
     assert card["models"] == {"fingerprint": "abcdef0123456789", "active": [["s5.bold", "screenshot", "s5.bold@0123abcd"]]}
     assert any(e["where"] == "models" and "s5.font" in e["error"] for e in card["errors"])  # 載入失敗的項目要看得到
     assert str(tmp_path) not in json.dumps(card["models"])  # 不記檔案路徑
@@ -325,7 +336,8 @@ def test_models_flag_is_wired_with_lazy_import(tmp_path, monkeypatch):
     # 沒給 --models：不碰模型清單
     calls.clear()
     card = S.run_scorecard(tmp_path / "out2", "quick", jobs=1, items=[], outputs=["pdf"])
-    assert calls == {} and card["models"] == {"fingerprint": "", "active": []}
+    assert "path" not in calls and "models" not in calls and card["models"] == {"fingerprint": "", "active": []}
+    assert not calls["describe_models"]  # 沒有模型（今天的 Config 沒有 models；框架交付後是空的模型組）
 
 
 def test_eval_main_defaults_pipeline_ai_off(tmp_path, monkeypatch):
