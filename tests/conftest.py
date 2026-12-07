@@ -6,6 +6,8 @@ dewarp.py 在 pytest 裡本來就不下載，這是第二道保險。要測下�
 不改 MORTISE_CACHE_DIR：那會讓字型快取和已經有的 UVDoc 快取失效。
 """
 
+import os
+
 import pytest
 
 
@@ -21,3 +23,33 @@ def _claude_off(monkeypatch):
     （FakeProvider）交給 AiDispatcher；要測開關本身的測試在測試裡自己改這兩個環境變數。"""
     monkeypatch.setenv("MORTISE_AI", "off")
     monkeypatch.setenv("MORTISE_PIPELINE_AI", "off")
+
+
+def _with_testserver(hosts: str) -> str:
+    """MORTISE_ALLOWED_HOSTS 原本的值再加上 testserver（TestClient 預設送的 Host）。"""
+    items = [h for h in (hosts or "").split(",") if h]
+    return ",".join(items + ([] if "testserver" in items else ["testserver"]))
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _learn_sandbox_session(tmp_path_factory):
+    """整個測試期間的預設：學習資料夾指到暫存資料夾、Host 白名單加 testserver。
+    為什麼要有整個測試期間的這一層：tests/api 的 TestClient 與工作都是模組層級的 fixture，比每個測試的 fixture 更早建立，
+    背景的轉檔執行緒也可能在測試之間還在跑；沒有這一層，它們會寫進真的學習資料夾（~/.local/share/mortise/learn），
+    上傳也會被 Host 白名單擋掉。"""
+    saved = {k: os.environ.get(k) for k in ("MORTISE_LEARN", "MORTISE_ALLOWED_HOSTS")}
+    os.environ["MORTISE_LEARN"] = str(tmp_path_factory.mktemp("learn-session"))
+    os.environ["MORTISE_ALLOWED_HOSTS"] = _with_testserver(saved["MORTISE_ALLOWED_HOSTS"] or "")
+    yield
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
+@pytest.fixture(autouse=True)
+def _learn_sandbox(monkeypatch, tmp_path_factory):
+    """每個測試一個新的學習資料夾（帳本、墓碑、花費帳本、擁有者權杖都在裡面），測試之間互不影響。"""
+    monkeypatch.setenv("MORTISE_LEARN", str(tmp_path_factory.mktemp("learn")))
+    monkeypatch.setenv("MORTISE_ALLOWED_HOSTS", _with_testserver(os.environ.get("MORTISE_ALLOWED_HOSTS", "")))

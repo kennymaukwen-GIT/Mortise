@@ -1282,6 +1282,7 @@ def post_labels(job_id: str, body: LabelsIn) -> dict[str, Any]:
             results.append({"answer_id": it.answer_id, "status": "replaced" if prev else "saved"})
         _write(pipe, labels)
     _sync_dataset(job_id, pipe, labels)
+    _jobs().emit("labels", job=job_id)  # 學習系統的事件（只帶工作編號；觀察員自己讀 labels.json）
     return {"results": results, "summary": _summary(pipe, labels, ctx, job_id)}
 
 
@@ -1308,6 +1309,7 @@ def undo_label(job_id: str, body: Optional[UndoIn] = None) -> dict[str, Any]:
         labels["answers"] = [a for a in answers if a is not target]
         _write(pipe, labels)
     _sync_dataset(job_id, pipe, labels)
+    _jobs().emit("labels", job=job_id)  # 學習系統的事件（只帶工作編號；觀察員自己讀 labels.json）
     q = {k: v for k, v in (target.get("question") or {}).items() if k not in ("served_at", "anchor")}
     if q.get("box"):
         q["image"] = crop_url(job_id, int(q.get("page") or 1), q["box"], int(_params()["crop_width_default"]), q.get("focus"))

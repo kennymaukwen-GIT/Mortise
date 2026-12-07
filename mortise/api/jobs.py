@@ -6,24 +6,44 @@
 - 保留期限：預設 30 天後自動刪除（隱私：使用者檔案不長期保存，見架構文件風險 R7）。
 - 回饋資料庫：上傳時同意用於改善辨識的工作，其檔案、修正與評分另存到回饋根目錄，供評測、校準與調參使用。
 - 後加的輸出格式：工作建立之後還可以再加輸出格式（add_output），只跑⑥⑦，沿用①～⑤的產物、四角與所有修正（見 JobPipeline）。
+
+學習系統的接點（規格 2.4、2.5、3.5、5.1；mortise/learn 只在流水線外面工作，這裡只負責「發事件」與「同步刪除」）：
+- 事件：on(種類, 函式) 訂閱、emit(種類, ...) 發出。emit 只把一個小字典丟進上限 200 的佇列就返回，永不阻塞轉檔；
+  另一條背景執行緒把事件交給訂閱者，訂閱者出錯只記 log。發的地方：工作跑完（_run 的 finally，這份工作正在被刪除時不發）、
+  修正、評分、快速檢查的回答（labeling.py）、下載（app.py）、同意開關改變。
+- 同意：job.json 的 consent = {learn, keep_copy, cloud, at, origin}（三個分開的開關；舊的 allow_training 永遠等於 keep_copy）。
+- 模型：建立工作時把當下換上的模型組（active.json）釘進 job.json 的 models；之後每次重跑都用釘住的那一組
+  （被停用、暫停、過期的由 mortise.learn.active.models_for_job 濾掉，回到規則）。
+- 花費：伺服器共用一本花費帳本（學習資料夾 costs/），上限是每份文件、轉檔每月、區網上傳每日（learn.toml）。
+- 刪除工作、撤回「拿去學」：回應之前同步寫墓碑、刪帳本列（mortise.learn.ledger.forget_job），花費帳本的工作 id 改成 deleted，
+  刪回饋資料庫裡的副本（forget_dataset）。
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import queue
 import secrets
 import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from ..artifacts import Correction, Intent, OutputFormat
+from ..artifacts import Correction, CorrectionSource, Intent, OutputFormat
 from ..config import Config
+from ..learn.busy import Heartbeat
 from ..pipeline import Pipeline, PipelineError
-from ..pipeline.runner import STAGE_NAMES, _digest
+from ..pipeline.runner import STAGE_NAMES, USER_ONLY_STAGES, _digest
+
+log = logging.getLogger(__name__)
+
+EVENT_QUEUE_MAX = 200  # 事件佇列的上限（規格 2.4）；滿了就丟掉並計數，夜間流程會掃工作資料夾補抄
+CONSENT_KEYS = ("learn", "keep_copy", "cloud")
 
 TOTAL_STAGES = 7
 
@@ -145,6 +165,21 @@ def format_scores(report: Any, formats: list[OutputFormat]) -> dict[str, float]:
 # 只鎖③，其他階段照樣可以同時跑。fontlib 的字型物件自己加鎖之後，這把鎖就可以拿掉。
 _RECOGNIZE_LOCK = threading.Lock()
 
+# 寫 job.json 的鎖（每份工作一把，可重入）：正在跑的流水線拿著舊的 state，撤回同意的同時它寫回 job.json，
+# 不能把剛撤回的同意蓋回去（見 JobPipeline._save_state、JobManager.set_consent）。
+_STATE_LOCKS: dict[str, threading.RLock] = {}
+_STATE_LOCKS_GUARD = threading.Lock()
+
+
+def _state_lock(job_dir: Path) -> threading.RLock:
+    with _STATE_LOCKS_GUARD:
+        lock = _STATE_LOCKS.get(str(job_dir))
+        if lock is None:
+            if len(_STATE_LOCKS) > 4096:  # 很久沒用的工作：清掉（沒人拿著的鎖丟掉無妨）
+                _STATE_LOCKS.clear()
+            lock = _STATE_LOCKS[str(job_dir)] = threading.RLock()
+        return lock
+
 
 class JobPipeline(Pipeline):
     """工作用的流水線：建立工作之後才加的輸出格式也一起輸出、一起驗證。
@@ -162,6 +197,19 @@ class JobPipeline(Pipeline):
     另外：③（辨識）真的要算的時候先拿 _RECOGNIZE_LOCK，同一時間只有一份工作在算③（原因見 _RECOGNIZE_LOCK）。"""
 
     _round_no = 0
+    _consent_from_disk = True  # 寫回 job.json 時同意開關以檔案裡的為準（只有 set_consent 會關掉）
+
+    def _save_state(self) -> None:
+        with _state_lock(self.dir):
+            if self._consent_from_disk:
+                try:
+                    disk = json.loads(self._state_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    disk = None
+                if isinstance(disk, dict) and isinstance(disk.get("consent"), dict):
+                    self.state["consent"] = disk["consent"]
+                    self.state["allow_training"] = bool(disk["consent"].get("keep_copy", disk.get("allow_training", False)))
+            super()._save_state()
 
     def _run_once(self, round_no: int, final: bool = False):
         self._round_no = round_no
@@ -299,10 +347,13 @@ def _drop_added(job_dir: Path, fmt: OutputFormat, reason: str) -> None:
 
 
 class JobManager:
-    def __init__(self, root: Path, workers: int = 2, retention_days: float = 30.0, cfg: Optional[Config] = None, feedback_root: Optional[Path] = None):
+    def __init__(self, root: Path, workers: int = 2, retention_days: float = 30.0, cfg: Optional[Config] = None, feedback_root: Optional[Path] = None,
+                 *, learn_root: Optional[Path] = None):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.feedback_root = Path(feedback_root) if feedback_root else None
+        # 學習資料夾：None 表示每次用到時取 mortise.learn.paths.root()（環境變數 MORTISE_LEARN；測試每一個都換）
+        self.learn_root = Path(learn_root) if learn_root else None
         self.retention_s = retention_days * 86400
         self.cfg = cfg
         self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mortise-job")
@@ -313,13 +364,184 @@ class JobManager:
         self.waiting: dict[str, bool] = {}
         self.deleting: set[str] = set()  # 已要求刪除、但流水線還在跑的工作：對外當作已經不存在，停下來後立刻刪掉檔案
         self._dataset_locks: dict[str, threading.Lock] = {}  # 每份工作一把：讀改寫回饋資料庫的 .feedback.json（update_dataset）
+        # 伺服器忙不忙（state/busy.json）：夜間流程靠它判斷「閒置 30 分鐘、沒有轉檔在跑」
+        self.busy = Heartbeat(self.learn_root)
+        # 事件（見檔頭）：訂閱者、佇列、派送的執行緒（第一次 on() 時才啟動）
+        self.events_missed = 0
+        self._listeners: list[tuple[str, Callable[[dict[str, Any]], None]]] = []
+        self._events: "queue.Queue[dict[str, Any]]" = queue.Queue(maxsize=EVENT_QUEUE_MAX)
+        self._event_thread: Optional[threading.Thread] = None
+        self._ledgers: dict[tuple, Any] = {}  # 花費帳本（以學習資料夾與上限為鍵）
+        self._settings_cache: dict[str, tuple[tuple, Any]] = {}
+        self._groups_cache: dict[tuple[str, str], list[str]] = {}  # （工作, ①產物雜湊）→ 這份文件各頁的輸入分組
+        self._model_errors_seen: set[tuple[str, str, str]] = set()
+
+    # ---------- 事件 ----------
+    def on(self, kind: str, fn: Callable[[dict[str, Any]], None]) -> None:
+        """訂閱事件（kind="*" 收全部）。第一次訂閱時啟動派送事件的背景執行緒。"""
+        with self.lock:
+            self._listeners.append((kind, fn))
+            if self._event_thread is None:
+                self._event_thread = threading.Thread(target=self._dispatch_events, name="mortise-events", daemon=True)
+                self._event_thread.start()
+
+    def off(self, kind: str, fn: Callable[[dict[str, Any]], None]) -> None:
+        """取消訂閱（觀察員卸下時用）。沒訂閱過就什麼都不做。"""
+        with self.lock:
+            self._listeners = [(k, f) for k, f in self._listeners if not (k == kind and f is fn)]
+
+    def emit(self, kind: str, **payload: Any) -> None:
+        """發一個事件。永不阻塞：沒有任何訂閱者 → 什麼都不做；佇列滿了 → events_missed 加一、丟掉。
+        事件字典 = {"kind": 種類, "t": UTC 時間, **payload}。"""
+        if not self._listeners:
+            return
+        event = {"kind": kind, "t": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), **payload}
+        try:
+            self._events.put_nowait(event)
+        except queue.Full:
+            with self.lock:
+                self.events_missed += 1
+
+    def _dispatch_events(self) -> None:
+        while True:
+            event = self._events.get()
+            for kind, fn in list(self._listeners):
+                if kind != "*" and kind != event.get("kind"):
+                    continue
+                try:
+                    fn(dict(event))
+                except Exception as e:  # noqa: BLE001 —— 訂閱者出錯不影響轉檔，也不影響別的訂閱者
+                    log.warning("事件 %s 的訂閱者出錯（%s），已略過。", event.get("kind"), type(e).__name__)
+
+    # ---------- 學習系統：設定、模型、花費 ----------
+    def _learn_settings(self):
+        """learn.toml（不存在就是內建預設；依檔案的修改時間快取）。讀不到一律用預設，不讓轉檔失敗。"""
+        from ..learn import paths, settings
+
+        try:
+            f = paths.settings_file(self.learn_root)
+            try:
+                st = f.stat()
+                stamp: tuple = (st.st_ino, st.st_mtime_ns, st.st_size)
+            except FileNotFoundError:
+                stamp = ()
+            hit = self._settings_cache.get(str(f))
+            if hit is not None and hit[0] == stamp:
+                return hit[1]
+            s = settings.load(self.learn_root)
+            self._settings_cache[str(f)] = (stamp, s)
+            return s
+        except Exception:  # noqa: BLE001
+            return settings.defaults()
+
+    def consent_defaults(self, origin: str) -> dict[str, bool]:
+        """上傳時沒送的開關用的預設：擁有者 → learn.toml 的 consent.owner_*（預設：拿去學開、其他關）；區網 → 全關。"""
+        if origin != "owner":
+            return {"learn": False, "keep_copy": False, "cloud": False}
+        c = self._learn_settings().consent
+        return {"learn": bool(c.owner_learn), "keep_copy": bool(c.owner_keep_copy), "cloud": bool(c.owner_cloud)}
+
+    def _base_cfg(self) -> Config:
+        return self.cfg or Config.load()
+
+    def _job_state(self, job_id: str) -> dict[str, Any]:
+        try:
+            data = json.loads((self.root / job_id / "job.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _model_error(self, job_id: str):
+        def report(slot: str, group: str, code: str) -> None:
+            key = (slot, group, code)
+            if key not in self._model_errors_seen:  # 同一個問題只記一次（狀態每秒被輪詢好幾次）
+                self._model_errors_seen.add(key)
+                log.warning("學出來的模型 %s／%s 不能用（%s），這一格改用規則。", slot, group, code)
+            self.emit("model_error", job=job_id, slot=slot, group=group, code=code)
+
+        return report
+
+    def models_for(self, job_id: str, state: Optional[dict[str, Any]] = None):
+        """這份工作這次該用的模型組：job.json 釘住的那一組，濾掉停用、暫停、過期、壞掉的。算不出來 → 空的模型組（只用規則）。"""
+        from ..decide.model import EMPTY_MODELS
+
+        pins = (state if state is not None else self._job_state(job_id)).get("models")
+        if not pins:
+            return EMPTY_MODELS
+        try:
+            from ..learn import active
+
+            return active.models_for_job(pins, root=self.learn_root, cfg=self._base_cfg(), on_error=self._model_error(job_id))
+        except Exception as e:  # noqa: BLE001 —— 學習資料夾出問題不該讓轉檔失敗：回到規則
+            log.warning("讀不到這份工作釘住的模型（%s），這次只用規則。", type(e).__name__)
+            return EMPTY_MODELS
+
+    def config_for(self, job_id: str) -> Config:
+        """這份工作用的設定：伺服器的設定加上這份工作釘住的模型組。"""
+        return self._base_cfg().with_models(self.models_for(job_id))
+
+    def cost_ledger(self):
+        """伺服器共用一本花費帳本（學習資料夾 costs/costs-YYYYMM.jsonl）：上限是每份文件（default.toml 的
+        [ai].max_cost_per_document_usd）、轉檔每月（learn.toml 的 budget.pipeline_monthly_usd）、區網上傳每日（budget.lan_daily_usd）。"""
+        from ..ai.budget import CostLedger, Limits
+        from ..learn import paths
+
+        b = self._learn_settings().budget
+        per_doc = self._base_cfg().section("ai").get("max_cost_per_document_usd")
+        limits = Limits(per_document_usd=float(per_doc) if per_doc is not None else None, monthly_usd=float(b.pipeline_monthly_usd),
+                        lan_daily_usd=float(b.lan_daily_usd), scope="pipeline:")
+        folder = paths.costs_dir(self.learn_root)
+        key = (str(folder.absolute()), limits)
+        with self.lock:
+            ledger = self._ledgers.get(key)
+            if ledger is None:
+                ledger = CostLedger(folder, paths.lock_file("costs", self.learn_root), limits, monthly=True)
+                self._ledgers = {k: v for k, v in self._ledgers.items() if k[0] != key[0]}  # 上限改了：同一個資料夾只留新的
+                self._ledgers[key] = ledger
+        return ledger
+
+    def _origin(self, state: dict[str, Any]) -> str:
+        c = state.get("consent")
+        return "lan" if isinstance(c, dict) and c.get("origin") == "lan" else "owner"
+
+    def _job_pipeline(self, job_id: str, on_event=None) -> "JobPipeline":
+        state = self._job_state(job_id)
+        try:
+            cfg = self._base_cfg().with_models(self.models_for(job_id, state))
+        except Exception:  # noqa: BLE001
+            cfg = self._base_cfg()
+        try:
+            costs = self.cost_ledger()
+        except Exception as e:  # noqa: BLE001 —— 花費帳本建不起來：用這份工作自己的帳本（只有每份文件的上限）
+            log.warning("伺服器的花費帳本建不起來（%s），這份工作改用自己的帳本。", type(e).__name__)
+            costs = None
+        return JobPipeline(self.root / job_id, cfg=cfg, on_event=on_event, costs=costs, origin=self._origin(state))
 
     # ---------- 建立與查詢 ----------
-    def create(self, upload: Path, filename: str, intent: Intent, allow_training: bool = False) -> str:
+    def create(self, upload: Path, filename: str, intent: Intent, allow_training: bool = False, *,
+               consent: Optional[dict[str, Any]] = None, origin: str = "owner") -> str:
+        """建立工作。consent 為 None：{"learn": False, "keep_copy": allow_training, "cloud": False}；
+        給了就用給的（沒給的鍵用同樣的預設）。區網上傳（origin="lan"）的 cloud 一律關。
+        job.json 記 consent（含時間與來源）、allow_training（= keep_copy，舊程式照讀）、models（當下換上的模型組）。"""
+        origin = "lan" if origin == "lan" else "owner"
+        given = consent or {}
+        c = {"learn": bool(given.get("learn", False)), "keep_copy": bool(given.get("keep_copy", allow_training)),
+             "cloud": bool(given.get("cloud", False))}
+        if origin == "lan":
+            c["cloud"] = False
+        c["at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        c["origin"] = origin
+        try:
+            from ..learn import active
+
+            pins = active.current_pins(self.learn_root)
+        except Exception as e:  # noqa: BLE001 —— 讀不到 active.json：這份工作不用任何學出來的模型
+            log.warning("讀不到目前換上的模型（%s），這份工作只用規則。", type(e).__name__)
+            pins = {}
         job_id = time.strftime("%Y%m%d") + "-" + secrets.token_hex(6)
         pipe = Pipeline(self.root / job_id, cfg=self.cfg)
         pipe.start(upload, filename, intent)
-        pipe.state.update({"created_at": time.time(), "allow_training": bool(allow_training)})
+        pipe.state.update({"created_at": time.time(), "allow_training": c["keep_copy"], "consent": c, "models": pins})
         pipe._save_state()
         self.submit(job_id)
         return job_id
@@ -328,9 +550,51 @@ class JobManager:
         return _safe_id(job_id) and job_id not in self.deleting and (self.root / job_id / "job.json").exists()
 
     def pipeline(self, job_id: str) -> Pipeline:
+        """這份工作的流水線：用釘住的模型組、伺服器共用的花費帳本、這份工作的來源（區網工作套每日上限）。"""
         if not self.exists(job_id):
             raise KeyError(job_id)
-        return JobPipeline(self.root / job_id, cfg=self.cfg)
+        return self._job_pipeline(job_id)
+
+    def consent_of(self, state: dict[str, Any]) -> dict[str, Any]:
+        """job.json 的 consent；學習系統之前建立的工作沒有這一欄：照舊的 allow_training 補上，來源不明一律當區網（不能補開）。"""
+        c = state.get("consent")
+        if isinstance(c, dict):
+            out = {k: bool(c.get(k, False)) for k in CONSENT_KEYS}
+            out.update(at=c.get("at"), origin="lan" if c.get("origin") == "lan" else "owner")
+            return out
+        return {"learn": False, "keep_copy": bool(state.get("allow_training", False)), "cloud": False, "at": None, "origin": "lan"}
+
+    def _page_groups(self, pipe: Pipeline) -> list[str]:
+        """這份文件各頁的輸入分組（①做完才知道；還沒做完 → []）。以①產物的雜湊快取。"""
+        try:
+            if not pipe.store.has("s1/source_doc"):
+                return []
+            h = pipe.store.hash_of("s1/source_doc")
+            key = (pipe.dir.name, h)
+            hit = self._groups_cache.get(key)
+            if hit is None:
+                from ..artifacts import SourceDoc
+                from ..decide.slots import group_of
+
+                doc = pipe.store.load("s1/source_doc", SourceDoc)
+                hit = sorted({group_of(ref.input_type.value) for ref in doc.pages})
+                if len(self._groups_cache) > 256:
+                    self._groups_cache.clear()
+                self._groups_cache[key] = hit
+            return hit
+        except Exception:  # noqa: BLE001
+            return []
+
+    def learned_models(self, job_id: str, pipe: Optional[Pipeline] = None) -> list[dict[str, str]]:
+        """這份工作用到的學出來的模型：釘住的、濾過停用暫停過期之後、而且分組出現在這份文件裡的（照片工作不顯示截圖的模型）。"""
+        pipe = pipe or self.pipeline(job_id)
+        if not pipe.state.get("models"):
+            return []
+        ms = getattr(pipe.cfg, "models", None)
+        if not ms:
+            return []
+        groups = set(self._page_groups(pipe))
+        return [{"slot": m.slot, "group": m.group, "model": m.id} for m in sorted(ms.models, key=lambda m: (m.slot, m.group)) if m.group in groups]
 
     def status(self, job_id: str) -> dict[str, Any]:
         pipe = self.pipeline(job_id)
@@ -338,6 +602,7 @@ class JobManager:
         state = pipe.state
         status = prog.status if prog else {"done": "done", "failed": "failed", "running": "failed", "ready": "queued"}.get(state.get("status", ""), state.get("status", ""))
         interrupted = prog is None and state.get("status") == "running"  # 伺服器重新啟動前還在處理：記錄停在 running
+        consent = self.consent_of(state)
         return {
             "job_id": job_id,
             "filename": state.get("filename"),
@@ -356,6 +621,11 @@ class JobManager:
             # 所有輸出格式（上傳時選的＋之後加的）；後加的格式輸出失敗時，原因在 output_errors（格式 → 白話原因）
             "outputs": [f.value for f in job_outputs(pipe)],
             "output_errors": _read_added(pipe.dir)["errors"],
+            # 三個同意開關（拿去學、保留原檔副本、讓 Claude 看裁切小圖）與來源（這台電腦的擁有者／區網）
+            "consent": consent,
+            "origin": consent["origin"],
+            # 這份工作用到的學出來的模型（網頁的「改回規則」只在有的時候出現）
+            "learned_models": self.learned_models(job_id, pipe),
         }
 
     def events_since(self, job_id: str, index: int) -> list[dict[str, Any]]:
@@ -403,6 +673,11 @@ class JobManager:
         return True
 
     def add_corrections(self, job_id: str, corrections: list[Correction]) -> None:
+        # ②到⑤的修正單一律以「使用者的修正」套用（信心 1.0、上鎖），所以來源必須是使用者（規格 5.1 第 1 項）。
+        # 在記下任何東西之前先檢查：有一張不是，就一張都不收、丟 ValueError。
+        bad = [c for c in corrections if c.target_stage in USER_ONLY_STAGES and c.source != CorrectionSource.USER]
+        if bad:
+            raise ValueError(f"②到⑤的修正單只接受使用者送出的（收到來源「{getattr(bad[0].source, 'value', bad[0].source)}」），這批修正單都沒有加入。")
         pipe = self.pipeline(job_id)
         self.record_corrections(job_id, corrections)  # 先記下系統當時的值，再重跑
         if job_id not in self.running:  # 修正指到的元素記下原圖上的位置（②重跑後還找得到；處理中時產物可能新舊混在一起，不記）
@@ -427,6 +702,7 @@ class JobManager:
         if not (chained and outputs_only):  # 緊接著上一次、只跑⑥⑦：進度接著上一次，不歸零
             prog.peak = 0.0
         prog.run_count += 1
+        self.busy.job_started(job_id)  # 忙碌心跳：有轉檔在跑，夜間流程不開始
         holder: dict[str, Pipeline] = {}
 
         def count_pages() -> None:
@@ -452,7 +728,7 @@ class JobManager:
 
         result, error = "done", None
         try:
-            pipe = JobPipeline(self.root / job_id, cfg=self.cfg, on_event=on_event)
+            pipe = self._job_pipeline(job_id, on_event=on_event)  # 釘住的模型組、伺服器的花費帳本
             holder["pipe"] = pipe
             count_pages()
             if outputs_only and pipe.outputs_ready():
@@ -487,8 +763,14 @@ class JobManager:
                 prog.events.append({"status": prog.status, "t": round(time.time(), 3), "progress": round(prog.fraction(), 3), "error": prog.error})
             else:
                 self.pool.submit(self._run, job_id, again)
+            self.busy.job_finished(job_id)
             if remove:
                 self._remove(job_id)
+            elif again is None:
+                # 「跑完」事件（觀察員之後把追蹤抄進帳本）。這份工作正在被刪除時不發：刪除已經寫好墓碑、刪了帳本列，
+                # 不能讓一個晚到的「跑完」事件把它抄回去（規格 2.4、5.1 第 15 項）。緊接著還要再跑一次時，等最後一次跑完才發。
+                st = holder.get("pipe").state.get("status") if holder.get("pipe") is not None else None
+                self.emit("job_done", job=job_id, status=st or result, outputs_only=bool(outputs_only))
 
     # ---------- 回饋 ----------
     def save_feedback(self, job_id: str, feedback: dict[str, Any]) -> Path:
@@ -504,6 +786,7 @@ class JobManager:
         path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
         if pipe.state.get("allow_training") and self.feedback_root is not None:
             self._to_dataset(job_id, _feedback_entry(pipe, feedback))
+        self.emit("feedback", job=job_id)  # 事件只帶工作編號：觀察員自己去讀（不帶評語文字）
         return path
 
     def record_corrections(self, job_id: str, corrections: list[Correction]) -> None:
@@ -543,6 +826,7 @@ class JobManager:
             items.append(item)
         _append_snapshots(pipe, items)
         self._to_dataset(job_id, {"corrections": items})
+        self.emit("corrections", job=job_id, ids=[c.id for c in corrections])
 
     def _to_dataset(self, job_id: str, entry: dict[str, Any]) -> Optional[Path]:
         """回饋資料庫：<回饋根目錄>/samples/ 下放樣本檔與同名的 .feedback.json（mortise.feedback/1 格式），
@@ -553,7 +837,11 @@ class JobManager:
                 if key == "page_ratings" and entry.get(key):  # 同一頁重新評分：以最新一次為準
                     pages = {r.get("page_index") for r in entry[key]}
                     data[key] = [r for r in data[key] if r.get("page_index") not in pages]
-                data[key] += entry.get(key, [])
+                items = entry.get(key, [])
+                if key == "corrections":  # 同一份工作的同一張修正單只收一次（重新打開保留副本時會整批再送一次）
+                    seen = {c.get("id") for c in data[key] if isinstance(c, dict) and c.get("id")}
+                    items = [c for c in items if not (isinstance(c, dict) and c.get("id") and c.get("id") in seen)]
+                data[key] += items
             if not data["issues"]:
                 data.pop("issues")
             return data
@@ -570,6 +858,8 @@ class JobManager:
         with self.lock:
             lock = self._dataset_locks.setdefault(job_id, threading.Lock())
         with lock:
+            if job_id in self.deleting or not self._job_state(job_id).get("allow_training"):
+                return None  # 等鎖的時候工作被刪除、或撤回了「保留原檔副本」：不寫（不然剛刪掉的副本又被寫回來）
             samples = self.feedback_root / "samples"
             samples.mkdir(parents=True, exist_ok=True)
             name = f"{job_id}__{pipe.state.get('filename', 'upload')}"
@@ -587,17 +877,119 @@ class JobManager:
             atomic_write_text(fb_path, json.dumps(data, ensure_ascii=False, indent=1))
         return fb_path
 
-    # ---------- 刪除與保留期限 ----------
+    # ---------- 刪除、撤回與保留期限 ----------
+    def _doc_id(self, job_id: str) -> Optional[str]:
+        """這份檔案的 doc_id（原檔內容的 SHA-256，墓碑用來擋「同一份檔案」）：讀①的產物；①還沒做完 → 自己算原檔的雜湊。"""
+        job_dir = self.root / job_id
+        try:
+            doc = json.loads((job_dir / "artifacts" / "s1" / "source_doc.json").read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and isinstance(doc.get("doc_id"), str):
+                return doc["doc_id"]
+        except (OSError, ValueError):
+            pass
+        try:
+            import hashlib
+
+            source = self._job_state(job_id).get("source")
+            if not source:
+                return None
+            h = hashlib.sha256()
+            with open(job_dir / source, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            return h.hexdigest()
+        except OSError:
+            return None
+
+    def _forget_learning(self, job_id: str, reason: str) -> None:
+        """同步（回應之前）：寫墓碑、刪掉帳本／影子／群組索引裡這份工作的列（ledger 鎖內，一直等）。"""
+        from ..learn import ledger
+
+        ledger.forget_job(job_id, self._doc_id(job_id), reason=reason, root=self.learn_root)
+
+    def forget_dataset(self, job_id: str) -> int:
+        """刪回饋資料庫裡這份工作的原檔副本與回饋檔（<回饋根目錄>/samples/<工作>__*）。回傳刪了幾個檔。
+        在這份工作的回饋庫鎖裡做：同時有人在寫（評分、快速檢查同步）也不會刪到一半又被寫回來。"""
+        if self.feedback_root is None or not _safe_id(job_id):
+            return 0
+        samples = self.feedback_root / "samples"
+        with self.lock:
+            lock = self._dataset_locks.setdefault(job_id, threading.Lock())
+        n = 0
+        with lock:
+            if not samples.is_dir():
+                return 0
+            for f in samples.glob(f"{job_id}__*"):
+                try:
+                    if f.is_dir():
+                        shutil.rmtree(f)
+                    else:
+                        f.unlink()
+                    n += 1
+                except FileNotFoundError:
+                    pass
+        return n
+
+    def set_consent(self, job_id: str, *, learn: Optional[bool] = None, keep_copy: Optional[bool] = None,
+                    cloud: Optional[bool] = None) -> dict[str, Any]:
+        """補開或撤回同意（給 mortise/learn/consent.py 與端點用；補抄帳本由收集站接著做）。回傳更新後的 consent。
+        撤回在回應之前同步做完：learn → 寫墓碑、刪帳本列（先做，再改 job.json）；keep_copy → forget_dataset()。
+        補開：區網上傳的工作一律不行（丟 PermissionError）；learn → 解除墓碑；keep_copy → 補做 _to_dataset()。"""
+        if not self.exists(job_id):
+            raise KeyError(job_id)
+        changes = {k: bool(v) for k, v in (("learn", learn), ("keep_copy", keep_copy), ("cloud", cloud)) if v is not None}
+        state = self._job_state(job_id)
+        before = self.consent_of(state)
+        turning_on = [k for k, v in changes.items() if v and not before[k]]
+        if turning_on and before["origin"] == "lan":
+            raise PermissionError("區網上傳的工作不能替上傳的人補開同意。")
+        if changes.get("learn") is False:  # 先寫墓碑：每個寫帳本的人都先查墓碑，從這一刻起不會再抄進去
+            self._forget_learning(job_id, "withdraw")
+        with _state_lock(self.root / job_id):  # 讀、改、寫 job.json 的這段時間，正在跑的流水線不能寫回
+            pipe = self.pipeline(job_id)
+            c = dict(pipe.state.get("consent") or {})
+            c.setdefault("origin", before["origin"])
+            c.setdefault("at", before["at"])
+            for k in CONSENT_KEYS:
+                c[k] = bool(changes.get(k, before[k]))
+            pipe.state.update({"consent": c, "allow_training": c["keep_copy"]})
+            pipe._consent_from_disk = False
+            pipe._save_state()
+        if changes.get("keep_copy") is False:  # job.json 先改成不保留（寫回饋庫的人在鎖裡會再查一次），再刪副本
+            self.forget_dataset(job_id)
+        if changes.get("learn") is True and not before["learn"]:
+            from ..learn import tombstones
+
+            tombstones.lift(job_id, self._doc_id(job_id), self.learn_root)
+        if changes.get("keep_copy") is True and not before["keep_copy"]:
+            self._to_dataset(job_id, {})
+        out = self.consent_of(pipe.state)
+        self.emit("consent", job=job_id, **{k: out[k] for k in CONSENT_KEYS})
+        return out
+
     def delete(self, job_id: str) -> None:
-        """刪除工作的所有檔案。還在處理中的工作：先標記（對外立刻當作不存在，API 一律回 404），
-        流水線在下一個階段開始前中止，停下來後馬上刪除檔案。"""
+        """刪除工作（等同三項同意全部撤回再刪除，規格 3.5）。回應之前同步做完（規格 2.4）：
+        寫墓碑、刪帳本列 → 花費帳本裡這份工作改記 "deleted" → 刪回饋資料庫的副本 → 刪工作資料夾。
+        還在處理中的工作：先標記（對外立刻當作不存在，API 一律回 404），流水線在下一個階段開始前中止，
+        停下來後馬上刪除檔案；跑完的那一刻不發「跑完」事件（見 _run 的 finally）。"""
         if not self.exists(job_id):
             return
         with self.lock:
-            if job_id in self.running:
-                self.deleting.add(job_id)
-                return
-        self._remove(job_id)
+            # 先標記：從這一刻起，流水線的下一個階段不會開始、_run 的 finally 不發事件、API 當作不存在
+            self.deleting.add(job_id)
+            running = job_id in self.running
+        for step, fn in (("帳本", lambda: self._forget_learning(job_id, "delete")),
+                         ("花費帳本", lambda: self.cost_ledger().mark_deleted(job_id)),
+                         ("回饋資料庫", lambda: self.forget_dataset(job_id))):
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 —— 一步失敗不擋下一步；工作照樣刪
+                log.error("刪除工作時清%s失敗（%s）。", step, type(e).__name__)
+        if not running:
+            with self.lock:
+                running = job_id in self.running  # 清帳本的這段時間裡被排進去跑了：交給 _run 的 finally 刪
+            if not running:
+                self._remove(job_id)
 
     def _remove(self, job_id: str) -> None:
         shutil.rmtree(self.root / job_id, ignore_errors=True)

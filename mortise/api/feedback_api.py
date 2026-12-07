@@ -151,11 +151,19 @@ def _engine_info() -> dict[str, Any]:
         uv = engine._uvdoc_component(cfg).get("tag")
     except Exception:  # noqa: BLE001
         uv = None
-    key = engine._digest([cfg.data, uv], 16)
+    from ..decide import model as dmodel
+
+    try:  # 目前換上的模型組（濾過停用、暫停、過期的）：版本字串含它，換上或退回模型後版本跟著變
+        from ..learn import active
+
+        ms = active.models_for_job(active.current_pins(), cfg=cfg)
+    except Exception:  # noqa: BLE001 —— 學習資料夾讀不到：當作沒有模型
+        ms = dmodel.EMPTY_MODELS
+    key = engine._digest([cfg.data, uv, dmodel.fingerprint(ms)], 16)
     with _ENGINE_LOCK:
         hit = _ENGINE.get(key)
     if hit is None:
-        hit = engine.describe(cfg)
+        hit = engine.describe(cfg.with_models(ms))
         with _ENGINE_LOCK:
             _ENGINE.clear()
             _ENGINE[key] = hit

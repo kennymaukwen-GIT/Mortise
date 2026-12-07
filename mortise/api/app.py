@@ -9,6 +9,13 @@
     MORTISE_RETENTION_DAYS  檔案保留天數（預設 30）；啟動時與之後每 MORTISE_PURGE_HOURS 小時（預設 6）清一次過期的工作
     MORTISE_FEEDBACK  回饋資料庫的目錄（預設 工作目錄/_feedback）：只收上傳時同意用於改善辨識的檔案
     MORTISE_WEB_DIST  前端建置結果的目錄（預設 專案根目錄/web/dist）
+    MORTISE_LEARN     學習資料夾（預設 ~/.mortise/learn；見 mortise/learn/paths.py）
+    MORTISE_ALLOWED_HOSTS  另外允許的 Host，逗號分隔（預設只允許 localhost、127.0.0.1、[::1]、--lan 的區網位址與
+                      這台電腦的 <名稱>.local；用 --host 指定某個位址、又沒有 --lan 時要把那個位址加進來）
+
+安全（規格 6.6，見 owner.py）：全站先過 Host 白名單（不在名單 → 400，擋 DNS rebinding）；學習與檔案清單的端點
+只給擁有者（這台電腦、帶擁有者 cookie、沒有轉送標頭），寫入類再查 Origin／Sec-Fetch-Site。既有的上傳、修正、刪除端點
+只過 Host 白名單（要知道猜不到的工作編號才有作用）。
 
 端點一覽（詳細說明見各函數）：
     GET  /api/health                         服務狀態（含檔案大小上限與接受的檔案類型）
@@ -37,7 +44,8 @@
     POST /api/jobs/{id}/labels               送出快速檢查的答案（可批次；同一筆重送不重複）
     POST /api/jobs/{id}/labels/undo          復原一筆答案
     POST /api/jobs/{id}/labels/apply         套用快速檢查改好的字（一次從③重跑；套用後鎖定）
-    DELETE /api/jobs/{id}                    立即刪除這份工作的所有檔案
+    DELETE /api/jobs/{id}                    立即刪除這份工作的所有檔案（回應前已寫好墓碑、刪掉學習帳本的列與回饋資料庫的副本）
+    GET  /api/learn/status                   學習系統的狀態（擁有者才有內容；learn_api.py）
 
 網頁：
     /                                        前端（web/ 建置後的 web/dist；還沒建置時顯示建置說明）
@@ -77,8 +85,11 @@ from ..stages import s1_input, s6_export
 from ..tools import pdfium as pdf
 from ..tools.units import to_pt
 from ..verify.lines import CODES as LINE_CODES
+from . import owner
 from .feedback_api import router as feedback_router
+from .files_api import router as files_router
 from .jobs import JobManager, JobNotFinished, format_scores, job_outputs
+from .learn_api import router as learn_router
 
 CFG = Config.load()
 JOBS = JobManager(
@@ -106,10 +117,14 @@ async def _lifespan(_app):
 
     t = threading.Thread(target=_purge_loop, name="mortise-purge", daemon=True)
     t.start()
+    from ..learn import boot  # 學習系統：掛上觀察員與夜間流程（還沒有的就略過）；永不丟例外，不擋伺服器啟動
+
+    boot.start(JOBS)
     try:
         yield
     finally:
         stop.set()
+        boot.stop()
 
 
 app = FastAPI(title="Mortise API", version="0.1.0", description="把不可編輯的文件還原成可編輯、排版一致的檔案", lifespan=_lifespan)
@@ -150,6 +165,26 @@ class _PrivacyHeaders:
 
 app.add_middleware(_PrivacyHeaders)
 
+
+class _BusyHeartbeat:
+    """每個 HTTP 請求記一下「伺服器有人在用」（state/busy.json，最多每 10 秒寫一次）：夜間流程要閒置 30 分鐘才開始。"""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            try:
+                JOBS.busy.request()
+            except Exception:  # noqa: BLE001 —— 心跳寫不進去不影響服務
+                pass
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(_BusyHeartbeat)
+# Host 白名單一定要最外層（最後加的中介層在最外面）：所有路徑、包括前端頁面與錯誤回應，都先過它
+app.add_middleware(owner.HostAllowlistMiddleware)
+
 FORMAT_LABELS = {
     OutputFormat.PPTX: "PowerPoint（.pptx）",
     OutputFormat.GOOGLE_SLIDES: "Google 簡報（匯入用的 .pptx）",
@@ -180,7 +215,8 @@ ACCEPTED_TYPES = ["application/pdf", "image/png", "image/jpeg"]  # 與 stages/s1
 _TARGET_MIN_PT, _TARGET_MAX_PT = 36.0, 14400.0  # 原始尺寸與輸出尺寸的範圍：0.5 吋到 200 吋（PDF 規格建議的頁面上限）
 
 # 修正欄位 → 送給哪個階段
-FIELD_STAGE = {"size": 2, "corners": 2, "role": 4, "formula": 5, "align": 5, "font_family": 5, "font_size_pt": 5, "color": 5, "text": 5}
+FIELD_STAGE = {"size": 2, "corners": 2, "role": 4, "formula": 5, "align": 5, "font_family": 5, "font_size_pt": 5, "color": 5, "text": 5,
+               "bold": 5, "italic": 5}
 
 
 def _job(job_id: str):
@@ -263,18 +299,24 @@ def page_sizes() -> list[dict[str, Any]]:
 
 @app.post("/api/jobs", status_code=201)
 async def create_job(
+    request: Request,
     file: UploadFile = File(..., description="PDF、PNG 或 JPEG"),
     outputs: str = Form("pptx", description="輸出格式，逗號分隔，例如 pptx,docx_flow"),
     mode: Literal["rescue", "template"] = Form("rescue", description="rescue：檔案急救；template：靈感模板"),
     width: Optional[float] = Form(None, description="已知的實際寬度（可省略）"),
     height: Optional[float] = Form(None, description="已知的實際高度"),
     unit: Literal["mm", "cm", "in", "pt", "px"] = Form("mm"),
-    allow_training: bool = Form(False, description="是否同意用這份檔案改善辨識（預設不同意）"),
+    allow_training: Optional[bool] = Form(None, description="舊欄位：等同 keep_copy（兩個都送時以 keep_copy 為準）"),
+    learn: Optional[bool] = Form(None, description="拿去學：讓這份文件的數字紀錄用來改善辨識（省略：擁有者照設定、區網關）"),
+    keep_copy: Optional[bool] = Form(None, description="保留原檔副本在回饋資料庫（省略：擁有者照設定、區網關）"),
+    cloud: Optional[bool] = Form(None, description="讓 Claude 看裁切小圖（省略：關；區網上傳一律關）"),
     target_width: Optional[float] = Form(None, description="輸出尺寸的寬（可省略；與 target_height 一起填才算指定）"),
     target_height: Optional[float] = Form(None, description="輸出尺寸的高"),
     target_unit: Literal["mm", "cm", "in", "pt"] = Form("mm", description="輸出尺寸的單位"),
 ) -> dict[str, Any]:
-    """建立工作。輸出尺寸（target_width、target_height）兩個都有值才算指定：⑤把每一頁等比例縮放到放得進這個尺寸的最大比例並置中；
+    """建立工作。三個同意開關（learn、keep_copy、cloud）省略時用預設：擁有者 → learn.toml 的 consent.owner_*，
+    區網（不是擁有者的請求）→ 全關；區網的 cloud 送了 true 也當 false。job.json 記下開關、時間與來源（owner／lan）。
+    輸出尺寸（target_width、target_height）兩個都有值才算指定：⑤把每一頁等比例縮放到放得進這個尺寸的最大比例並置中；
     只填一個回 422（不默默忽略，免得使用者以為指定了尺寸）。直式或橫式由前端決定好寬高再送。
     iPhone 的 HEIC（與 AVIF）照片以內容判斷，直接回 422 並附白話說明（怎麼轉成 JPEG）；其他不認得的檔案照舊建立工作，由①說明原因。"""
     target = _checked_size(target_width, target_height, target_unit, "輸出尺寸")
@@ -304,7 +346,14 @@ async def create_job(
             tmp.write(chunk)
     try:
         intent = Intent(outputs=wanted or [OutputFormat.PPTX], mode=UsageMode(mode), known_size=size, target_size=target)
-        job_id = JOBS.create(Path(tmp.name), Path(file.filename or "upload").name, intent, allow_training)
+        origin = "owner" if owner.is_owner(request) else "lan"
+        consent = JOBS.consent_defaults(origin)
+        if allow_training is not None:
+            consent["keep_copy"] = bool(allow_training)
+        for key, value in (("learn", learn), ("keep_copy", keep_copy), ("cloud", cloud)):
+            if value is not None:
+                consent[key] = bool(value)
+        job_id = JOBS.create(Path(tmp.name), Path(file.filename or "upload").name, intent, consent["keep_copy"], consent=consent, origin=origin)
     finally:
         os.unlink(tmp.name)
     return JOBS.status(job_id)
@@ -921,10 +970,11 @@ def page_elements(job_id: str, n: int) -> dict[str, Any]:
 
 
 class CorrectionIn(BaseModel):
-    field: Literal["size", "corners", "text", "role", "align", "font_family", "font_size_pt", "color", "formula"]
-    value: Any = Field(..., description="size 為 {width, height, unit}；corners 為原圖像素座標的四個點 [[x,y]×4]（左上、右上、右下、左下）；color 為 #RRGGBB；其他為字串或數字")
+    field: Literal["size", "corners", "text", "role", "align", "font_family", "font_size_pt", "color", "formula", "bold", "italic"]
+    value: Any = Field(..., description="size 為 {width, height, unit}；corners 為原圖像素座標的四個點 [[x,y]×4]（左上、右上、右下、左下）；color 為 #RRGGBB；bold、italic 為 true 或 false；其他為字串或數字")
     element_id: Optional[str] = Field(None, description="文字框、段落或文字行的編號；表格儲存格為「表格編號#列,欄」；size 不需要")
     page: Optional[int] = Field(None, description="頁碼（從 1 起算）；size 可省略表示整份文件")
+    source: Optional[str] = Field(None, description="修正單的來源；這個端點只收使用者的修正（省略或 \"user\"），其他一律 422")
 
 
 @app.post("/api/jobs/{job_id}/corrections", status_code=202)
@@ -941,12 +991,20 @@ def post_corrections(job_id: str, items: list[CorrectionIn]) -> dict[str, Any]:
                 value = PhysicalSize(**value).model_dump()
             except Exception:
                 raise HTTPException(422, "size 的值要是 {width, height, unit}。")
+        if it.source not in (None, "user"):
+            # ②到⑤的修正單一律當成使用者的修正上鎖：別的來源（例如 Claude 審查）不能從這裡送進來（規格 5.1 第 1 項）
+            raise HTTPException(422, "這個端點只收使用者的修正（source 要省略或是 user）。")
+        if it.field in ("bold", "italic") and not isinstance(value, bool):
+            raise HTTPException(422, "bold／italic 的值要是 true 或 false")
         if it.field == "corners" and not _corners_shape_ok(value):
             raise HTTPException(422, "corners 的值要是原圖像素座標的四個點 [[x, y] × 4]（左上、右上、右下、左下），每個數字都要是有限的數。")
         if it.field == "text" and it.element_id and "-t-" in it.element_id:
             stage = 3  # 指名到文字行：修正辨識結果
         corrections.append(user_correction(stage, it.field, value, it.element_id, (it.page - 1) if it.page else None, n=existing + i))
-    JOBS.add_corrections(job_id, corrections)
+    try:
+        JOBS.add_corrections(job_id, corrections)
+    except ValueError as e:  # 來源斷言（JobManager.add_corrections）：照理不會發生，這裡建的都是使用者的修正
+        raise HTTPException(422, str(e))
     return JOBS.status(job_id)
 
 
@@ -1010,6 +1068,8 @@ app.include_router(feedback_router)  # GET /api/jobs/{id}/feedback、/feedback/e
 from .labeling import router as labeling_router  # noqa: E402
 
 app.include_router(labeling_router)  # 快速檢查：/label-queue、/pages/{n}/crop、/labels（見 labeling.py）
+app.include_router(learn_router)  # 學習系統：/api/learn/...（見 learn_api.py；除了 status 都只給擁有者）
+app.include_router(files_router)  # 我的檔案（收集站接手；地基還沒有任何路由，見 files_api.py）
 
 
 # ====================================================================== 下載與刪除
@@ -1021,12 +1081,14 @@ def download(job_id: str, fmt: str) -> Response:
     if fmt == "report":
         report = _load(pipe, "s7/fidelity_report", FidelityReport)
         name = Path(pipe.state.get("filename", "report")).stem + ".report.json"
+        JOBS.emit("download", job=job_id, format=fmt)
         return Response(report.model_dump_json(indent=1, exclude={"target_render"}), media_type="application/json", headers={"Content-Disposition": _attachment(name)})
     try:
         of = OutputFormat(fmt)
     except ValueError:
         raise HTTPException(404, "不認得的格式。")
     out = _load(pipe, f"s6/{of.value}", OutputFile)
+    JOBS.emit("download", job=job_id, format=of.value)  # 「下載了哪個格式」也是訊號（事件只帶工作編號與格式）
     return FileResponse(pipe.store.blob_path(out.file), media_type=out.file.media_type, filename=out.filename)
 
 
@@ -1108,7 +1170,7 @@ class _Frontend(StaticFiles):
         index = Path(self.directory) / "index.html"
         if not index.is_file():
             if path in (".", "", "index.html"):
-                return HTMLResponse(_BUILD_HELP, headers={"Cache-Control": "no-cache"})
+                return _with_owner_cookie(HTMLResponse(_BUILD_HELP, headers={"Cache-Control": "no-cache"}), scope)
             raise StarletteHTTPException(status_code=404)
         if path not in (".", "", "index.html"):
             try:
@@ -1124,7 +1186,16 @@ class _Frontend(StaticFiles):
                 return response
         if scope["method"] not in ("GET", "HEAD"):
             raise StarletteHTTPException(status_code=405)
-        return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache", "Content-Security-Policy": _CSP})
+        return _with_owner_cookie(FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache", "Content-Security-Policy": _CSP}), scope)
+
+
+def _with_owner_cookie(response: Response, scope) -> Response:
+    """擁有者 cookie 跟著 index.html 發（只發給這台電腦自己、Host 合格、沒有轉送標頭的請求；見 owner.py）。"""
+    try:
+        owner.set_owner_cookie(response, Request(scope))
+    except Exception:  # noqa: BLE001 —— 發不了（例如學習資料夾不能寫）：照樣回頁面，只是不是擁有者
+        pass
+    return response
 
 
 def _api_methods(path: str) -> set[str]:
