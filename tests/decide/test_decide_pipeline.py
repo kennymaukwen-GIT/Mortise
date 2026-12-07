@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import copy
+import gc
 import json
 import logging
 import shutil
@@ -257,11 +258,13 @@ def test_trace_overhead_on_a_500_unit_page(plain, tmp_path):
     cfg = _base_cfg()
 
     def off() -> float:
+        gc.collect()  # 每次從同樣的記憶體回收狀態開始
         t0 = time.process_time()
         s5_settings.run(doc, specs, [el], layout, cfg, [])
         return time.process_time() - t0
 
     def on() -> tuple[float, float]:
+        gc.collect()
         t0 = time.process_time()
         with R.collecting(cfg.models, {0: "screenshot"}) as col:
             s5_settings.run(doc, specs, [el], layout, cfg, [])
@@ -287,11 +290,18 @@ def test_trace_overhead_on_a_500_unit_page(plain, tmp_path):
     for _ in range(2):  # 暖身（字型快取、記憶體配置）
         off()
         on()
-    for attempt in range(3):  # 共用機器偶爾被別的程式搶：量不過就重量，最多 3 次；真的變慢的話 3 次都不會過
-        base, stage, per_page_ms = measure()
-        print(f"500 段字：⑤ {base * 1000:.1f} ms、開追蹤的階段 +{stage * 100:.2f}%、含寫旁檔每頁 +{per_page_ms:.1f} ms（{units} 個單位，第 {attempt + 1} 次量）")
-        if stage <= 0.03 and per_page_ms <= 30.0:
-            break
+    # 測試程序裡原本就有的大量物件凍結起來：不然偶爾一次全面記憶體回收要掃過整個 pytest 的物件，量到的是雜訊而不是追蹤
+    gc.collect()
+    gc.freeze()
+    try:
+        for attempt in range(3):  # 共用機器偶爾被別的程式搶：量不過就重量，最多 3 次；真的變慢的話 3 次都不會過
+            base, stage, per_page_ms = measure()
+            print(f"500 段字：⑤ {base * 1000:.1f} ms、開追蹤的階段 +{stage * 100:.2f}%、含寫旁檔每頁 +{per_page_ms:.1f} ms"
+                  f"（{units} 個單位，第 {attempt + 1} 次量）")
+            if stage <= 0.03 and per_page_ms <= 30.0:
+                break
+    finally:
+        gc.unfreeze()
     assert stage <= 0.03
     assert per_page_ms <= 30.0
 
