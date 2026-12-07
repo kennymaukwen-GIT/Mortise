@@ -40,7 +40,11 @@ def _corr_key(c: Any) -> str:
 
 
 class Pipeline:
-    def __init__(self, job_dir: Path, cfg: Optional[Config] = None, on_event: Optional[Event] = None):
+    def __init__(self, job_dir: Path, cfg: Optional[Config] = None, on_event: Optional[Event] = None, *, costs: Any = None, origin: str = "owner"):
+        # costs：花費帳本（mortise.ai.budget.CostLedger）；沒給就用這份工作自己的 <工作>/ai/costs.jsonl（只有每份文件的上限）。
+        # origin："owner" 或 "lan"（區網上傳的工作套每日上限）。
+        self.costs = costs
+        self.origin = origin
         self.dir = Path(job_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.store = Store(self.dir)
@@ -146,10 +150,12 @@ class Pipeline:
         return best
 
     def _ai(self):
+        """這個 Pipeline 的 AI 調度器（第一次用到才建）。花費記在帳本檔裡，所以同一份工作重建幾次 Pipeline、
+        同時有幾個在跑，累計金額都接著算、不會歸零。"""
         if getattr(self, "_ai_dispatcher", None) is None:
             from ..ai import AiDispatcher
 
-            self._ai_dispatcher = AiDispatcher(self.cfg.section("ai"), cache_dir=self.dir / "ai")
+            self._ai_dispatcher = AiDispatcher(self.cfg.section("ai"), cache_dir=self.dir / "ai", costs=getattr(self, "costs", None), job=self.dir.name, origin=getattr(self, "origin", "owner"))
         return self._ai_dispatcher
 
     def _run_once(self, round_no: int, final: bool = False) -> FidelityReport:

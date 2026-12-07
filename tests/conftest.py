@@ -13,3 +13,11 @@ import pytest
 def _no_network_downloads(monkeypatch):
     monkeypatch.setenv("MORTISE_OFFLINE", "1")
     yield
+
+
+@pytest.fixture(autouse=True)
+def _claude_off(monkeypatch):
+    """測試一律不呼叫 Claude，結果不隨「這台機器剛好有沒有金鑰」而變。要測 AI 路徑的測試直接把假供應商
+    （FakeProvider）交給 AiDispatcher；要測開關本身的測試在測試裡自己改這兩個環境變數。"""
+    monkeypatch.setenv("MORTISE_AI", "off")
+    monkeypatch.setenv("MORTISE_PIPELINE_AI", "off")

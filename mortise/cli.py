@@ -1,17 +1,23 @@
 """命令列介面。
 
-  mortise run 檔案 [-o 輸出目錄] [--job 工作目錄] [--size 297x210mm] [--format pptx]
-  mortise correct 工作目錄 --stage 5 --field font_family --value Arial [--element 編號] [--page 1]
+  mortise run 檔案 [-o 輸出目錄] [--job 工作目錄] [--size 297x210mm] [--format pptx] [--models active.json]
+  mortise correct 工作目錄 --stage 5 --field font_family --value Arial [--element 編號] [--page 1] [--models active.json]
   mortise report 工作目錄
   mortise serve [--lan] [--port 8000]      啟動網頁與 API；--lan 讓同一個 Wi-Fi 的手機也打得開（見 docs/mobile.md）
 
 也可以用 python -m mortise …（例如 python -m mortise serve --lan）。
+
+學會的模型：單次指令預設不用（結果才不會因為這台機器昨晚學了什麼而變）。要用時給 --models <active.json 格式的檔案>，
+或設環境變數 MORTISE_MODELS（值是 none 表示強制不用）；--models 優先於環境變數。
+Claude 的花費記在 <工作目錄>/ai/costs.jsonl：同一個工作目錄重跑、下修正單，花費接著累計，每份文件的上限
+（設定檔 [ai] max_cost_per_document_usd）才真的是「每份文件」。想讓任何東西都不離開這台電腦：設 MORTISE_AI=off。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import tempfile
@@ -27,6 +33,31 @@ def _size(text: str) -> PhysicalSize:
     if not m:
         raise argparse.ArgumentTypeError("尺寸格式為 寬x高單位，例如 297x210mm")
     return PhysicalSize(width=float(m.group(1)), height=float(m.group(2)), unit=m.group(3))
+
+
+def _config(models_arg: str | None):
+    """--models 或 MORTISE_MODELS 指定了模型組 → 建含模型的設定；兩者都沒有或值是 none → None（照今天的做法）。
+    模型檔裡有壞掉的項目（雜湊不符、特徵表不合…）只略過那一項並說明，其他照用。"""
+    value = models_arg if models_arg is not None else os.environ.get("MORTISE_MODELS")
+    if value is None or not value.strip() or value.strip().lower() == "none":
+        return None
+    from .config import Config
+
+    try:
+        from .decide.model import load_models_file
+    except ImportError as e:  # 判斷點框架還沒裝好
+        raise PipelineError("這個版本還不能用學會的模型（找不到判斷點框架）。") from e
+
+    def skipped(slot: str, group: str, code: str) -> None:
+        print(f"略過模型 {slot}（{group}）：{code}", file=sys.stderr)
+
+    try:
+        models = load_models_file(value.strip(), on_error=skipped)
+    except (OSError, ValueError) as e:
+        raise PipelineError(f"讀不到模型檔：{e}") from e
+    except Exception as e:  # 模型檔的格式錯（例如 ModelLoadError）
+        raise PipelineError(f"模型檔不能用：{e}") from e
+    return Config.load(models=models)
 
 
 def _summary(report: FidelityReport, pipe: Pipeline) -> str:
@@ -59,6 +90,9 @@ def _summary(report: FidelityReport, pipe: Pipeline) -> str:
         lines.append("欄位來源：" + "、".join(f"{k} {v}" for k, v in sorted(report.field_counts.items())))
     for n in report.notes:
         lines.append(f"備註：{n}")
+    ai = getattr(pipe, "_ai_dispatcher", None)
+    if ai is not None and ai.enabled:
+        lines.append(f"Claude 花費（這個工作目錄累計，含還沒結算的預扣）：{ai.spent_usd:.4f} 美元")
     return "\n".join(lines)
 
 
@@ -71,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--job", type=Path, help="工作目錄（保留各階段產物，之後可下修正單）")
     run.add_argument("--size", type=_size, help="實際尺寸，例如 297x210mm")
     run.add_argument("--format", action="append", choices=[f.value for f in OutputFormat], help="輸出格式（可重複）")
+    run.add_argument("--models", help="用學會的模型（active.json 格式的檔案；none 表示不用）。沒給時看 MORTISE_MODELS")
     cor = sub.add_parser("correct", help="下一張修正單並重跑")
     cor.add_argument("job", type=Path)
     cor.add_argument("--stage", type=int, required=True, choices=range(1, 8))
@@ -79,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     cor.add_argument("--element")
     cor.add_argument("--page", type=int, help="頁碼（從 1 起算）")
     cor.add_argument("-o", "--out", type=Path)
+    cor.add_argument("--models", help="用學會的模型（同 run 的 --models）")
     rep = sub.add_parser("report", help="顯示還原度報告")
     rep.add_argument("job", type=Path)
     from . import serve
@@ -96,8 +132,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "run":
+            cfg = _config(args.models)
             job = args.job or Path(tempfile.mkdtemp(prefix="mortise-job-"))
-            pipe = Pipeline(job, on_event=progress)
+            pipe = Pipeline(job, cfg=cfg, on_event=progress)
             outputs = [OutputFormat(f) for f in (args.format or ["pptx"])]
             pipe.start(args.file, args.file.name, Intent(outputs=outputs, known_size=args.size))
             report = pipe.run()
@@ -106,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
             print("已寫出：" + "、".join(str(p) for p in written))
             print(f"工作目錄：{job}")
         elif args.cmd == "correct":
-            pipe = Pipeline(args.job, on_event=progress)
+            pipe = Pipeline(args.job, cfg=_config(args.models), on_event=progress)
             try:
                 value = json.loads(args.value)
             except json.JSONDecodeError:
