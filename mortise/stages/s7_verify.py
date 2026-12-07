@@ -79,6 +79,7 @@ from ..artifacts import (
     PageReport, PageSpec, Provenance, Severity, SourceDoc, StyledDoc, TextLine,
 )
 from ..config import Config
+from ..decide import runtime as decide
 from ..pipeline.store import Store
 from ..tools import libreoffice
 from ..tools import pdfium as pdf
@@ -356,6 +357,10 @@ def run(
 
         neutral_page = _capped(neutral_page)
         per_format = {fmt: _capped(by_page) for fmt, by_page in per_format.items()}
+    # 學習系統的量測備註（不是判斷、不影響任何輸出）：每頁每個格式的分數記進⑦的追蹤旁檔，沒有分數的格式不放
+    for p in pages:
+        decide.note("s7.page_format", f"p{p.page_index + 1:03d}",
+                    {fmt.value: by_page.get(p.page_index) for fmt, by_page in per_format.items() if by_page.get(p.page_index) is not None})
     overall, summary = _combine(per_format, neutral_page, proxies, unverified, float(c.get("format_mean_weight", 0.1)))
     format_scores = {fmt.value: sum(v) / len(v) for fmt, by_page in per_format.items()
                      if (v := [x for x in by_page.values() if x is not None])}

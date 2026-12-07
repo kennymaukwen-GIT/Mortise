@@ -14,7 +14,11 @@
   cfg…               設定的內容雜湊（default.toml 加上 --config 覆寫檔之後的結果，所以調參的覆寫檔也算新版本）
   ocr…               文字辨識模型檔（偵測、辨識、方向分類三個 ONNX）的內容雜湊；換上微調過的模型就會變
   uv…                攤平用的 UVDoc 模型檔雜湊；快取裡沒有就是 uvnone，設定成不用（dewarp_uvdoc = "off"）是 uvoff
-  src…               流水線程式碼（mortise/ 底下除了 eval、api 以外的 .py）的內容雜湊：有人改了程式卻忘了遞增 VERSION，版本照樣會變
+  src…               流水線程式碼（mortise/ 底下除了 eval、api、learn 以外的 .py，含判斷點框架 decide/）的內容雜湊：
+                     有人改了程式卻忘了遞增 VERSION，版本照樣會變
+  dm…                只有在至少一個判斷點模型生效時才出現（cfg.models 非空）：生效的（判斷點、分組、模型雜湊、門檻）的指紋。
+                     沒有模型時字串與以前完全相同，舊成績單照樣能比；學習系統的開關、排程、預算（learn.toml）、
+                     環境變數 MORTISE_LEARN、MORTISE_AI、MORTISE_PIPELINE_AI 都不進版本字串
 
 不算在版本裡的（已知限制）：字型檔（使用者快取裡下載過哪些字型會影響字型比對，但不會改變規則或模型）、
 LibreOffice 的版本（只影響⑦驗證的替身渲染，另記在 components 的 verify_engine）、大型 AI 服務端的模型（設定裡的模型名稱
@@ -35,10 +39,11 @@ from typing import Any, Optional
 
 from . import __version__
 from .config import Config
+from .decide.model import fingerprint as _models_fingerprint
 
 STAGES = ("s1_input", "s2_page", "s3_recognize", "s4_structure", "s5_settings", "s6_export", "s7_verify")
-# 不影響輸出的程式（評測、API、命令列）不算進 src 雜湊：改評測工具不會讓引擎變成「新模型」
-_SRC_EXCLUDE = ("eval", "api")
+# 不影響輸出的程式（評測、API、學習系統、命令列）不算進 src 雜湊：改評測工具或學習系統不會讓引擎變成「新模型」
+_SRC_EXCLUDE = ("eval", "api", "learn")
 _SRC_EXCLUDE_FILES = ("cli.py", "engine.py")
 
 # 好記的短名：木材（榫卯的材料）× 鳥獸，再加兩位數字（16 × 16 × 100 = 25600 種；完整版本字串才是唯一的名字）
@@ -147,9 +152,15 @@ def _src_component() -> dict[str, Any]:
     return {"files": len(files), "hash": h.hexdigest()[:8]}
 
 
-def components(cfg: Optional[Config] = None) -> dict[str, Any]:
-    """引擎版本的每個組成部分（可寫成 JSON）。"""
-    cfg = cfg or Config.load()
+def _decide_component(cfg: Config) -> Optional[dict[str, Any]]:
+    """生效的判斷點模型（規格 2.6）；沒有任何模型生效時回 None（components 裡就不出現這個鍵）。"""
+    ms = getattr(cfg, "models", None)
+    if not ms:
+        return None
+    return {"hash": _models_fingerprint(ms), "active": [[slot, group, mid, tau] for slot, group, mid, _sha, tau in ms.entries()]}
+
+
+def _core_components(cfg: Config) -> dict[str, Any]:
     comp: dict[str, Any] = {
         "package": __version__,
         "stages": stage_versions(),
@@ -158,8 +169,36 @@ def components(cfg: Optional[Config] = None) -> dict[str, Any]:
         "uvdoc": _uvdoc_component(cfg),
         "source": _src_component(),
     }
+    dm = _decide_component(cfg)
+    if dm is not None:
+        comp["decide"] = dm
+    return comp
+
+
+def components(cfg: Optional[Config] = None) -> dict[str, Any]:
+    """引擎版本的每個組成部分（可寫成 JSON）。"""
+    cfg = cfg or Config.load()
+    comp = _core_components(cfg)
     comp["verify_engine"] = _verify_engine()  # 不算進版本（見開頭說明）
     return comp
+
+
+_VERSION_CACHE: dict[tuple[str, str], str] = {}
+
+
+def cached_version(cfg: Config) -> str:
+    """同一個程序裡，同一份設定與模型組的引擎版本只算一次（追蹤旁檔的表頭用：每次⑤⑦重算都要寫，
+    不能每次都重算整個原始碼指紋，也不啟動 LibreOffice）。程式檔在程序執行中被改、或 UVDoc 在執行中才下載，
+    這裡不會跟著變（表頭只是記錄；正式的版本以 describe() 為準）。"""
+    key = (_digest(cfg.data, 16), _models_fingerprint(getattr(cfg, "models", None)))
+    with _LOCK:
+        hit = _VERSION_CACHE.get(key)
+    if hit:
+        return hit
+    v = version_from_components(_core_components(cfg))
+    with _LOCK:
+        _VERSION_CACHE[key] = v
+    return v
 
 
 _VERIFY_ENGINE: dict[str, Optional[str]] = {}
@@ -179,7 +218,11 @@ def _verify_engine() -> Optional[str]:
 
 def version_from_components(comp: dict[str, Any]) -> str:
     st = ".".join(f"{k}v{v}" for k, v in sorted(comp["stages"].items()))
-    return f"mortise-{comp['package']}+{st}-cfg{comp['config']['hash']}-ocr{comp['ocr']['hash'][:6]}-uv{comp['uvdoc']['tag']}-src{comp['source']['hash']}"
+    v = f"mortise-{comp['package']}+{st}-cfg{comp['config']['hash']}-ocr{comp['ocr']['hash'][:6]}-uv{comp['uvdoc']['tag']}-src{comp['source']['hash']}"
+    dm = comp.get("decide")
+    if dm and dm.get("hash"):
+        v += f"-dm{dm['hash'][:6]}"  # 只有在至少一個判斷點模型生效時才有（規格 2.6）
+    return v
 
 
 def engine_version(cfg: Optional[Config] = None) -> str:

@@ -53,6 +53,9 @@ IMAGE_TOKENS_MAX = 4784
 # 每次請求另外多算的固定 token（角色標記、結構化輸出注入的說明等），寧可多估
 REQUEST_OVERHEAD_TOKENS = 500
 
+# 結算時最多等鎖幾秒；等不到也照樣寫（不可以漏記）
+SETTLE_WAIT_S = 5.0
+
 KINDS = ("reserve", "settle", "refused")
 BILLS = ("usage", "reserved", "none")
 
@@ -452,7 +455,7 @@ class CostLedger:
             usd = 0.0
         model = next((u.model for u in reversed(usage or []) if u.model), r.model)
         row = self._row("settle", r.id, _iso(self._now()), r.purpose, r.job, r.origin, model, usd, usage=usage if bill == "usage" else None, bill=bill)
-        with self._locked(5.0):  # 等不到鎖也照樣寫：一次 O_APPEND 寫一整列，不會跟別人的列交錯
+        with self._locked(SETTLE_WAIT_S):  # 等不到鎖也照樣寫：一次 O_APPEND 寫一整列，不會跟別人的列交錯
             if r.id in self._settled:
                 return 0.0
             self._settled.add(r.id)

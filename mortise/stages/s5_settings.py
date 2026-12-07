@@ -30,11 +30,16 @@ from ..artifacts import (
 from ..artifacts.common import Measured
 from ..artifacts.element_list import ImageKind, ShapeGeometry
 from ..config import Config
+from ..decide import runtime as decide
+from ..decide import s5_bold, s5_font
+from ..decide.slots import BINARY_LABELS, UNKNOWN_GROUP, group_of
 from ..tools.fonts import has_cjk, verification_font
 from ..tools.units import to_pt
 
 NAME = "s5"
-VERSION = "8"  # 7：頁面大小不影響結果的審查修正（原圖斷行的加寬方式、基準頁寬的框線與字級吸附）；8：單行格子留換行空間（_cell_wrap_room）
+# 7：頁面大小不影響結果的審查修正（原圖斷行的加寬方式、基準頁寬的框線與字級吸附）；8：單行格子留換行空間（_cell_wrap_room）；
+# 9：學習系統的地基——粗體與字型定案改經判斷點 s5.bold、s5.font（沒有模型時結果與 8 相同），並接受粗體、斜體修正
+VERSION = "9"
 
 _APPS = [
     ("powerpoint", "powerpoint"), ("impress", "libreoffice_impress"), ("keynote", "keynote"), ("google slides", "google_slides"),
@@ -134,6 +139,9 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
     doc_fonts: dict = document_fonts(elements)
     doc_fonts["_palette"] = text_palette(elements, c)  # 量測產線的顏色調色盤
     doc_fonts["_bold_samples"] = bold_samples(elements, {sp.page_index: sp.page_width_pt.value for sp in specs})
+    # 判斷點（s5.bold、s5.font）的頁面脈絡：每頁的輸入分組看①的判定（規格 1「輸入分組」）
+    page_groups = {ref.page_index: group_of(ref.input_type.value) for ref in doc.pages}
+    units_of: dict[str, list[str]] = {}  # 段落 id → 這段裡所有量測單位（給 _apply_corrections 呼叫 override()）
     pages: list[StyledPage] = []
     style_counter: Counter = Counter()
     style_role: dict[tuple, Role] = {}
@@ -148,6 +156,8 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
         from .s7_verify import anchor_width_pt  # 延後匯入：s7_verify 匯入的模組比較多
 
         doc_fonts["_page_ref_pt_w"] = anchor_width_pt(spec, cfg) or spec.page_width_pt.value
+        doc_fonts["_page_group"] = page_groups.get(spec.page_index, UNKNOWN_GROUP)
+        doc_fonts["_page_median_rel"] = _page_median_rel(el)
         # ---------- s5.page_size ----------
         w = spec.page_width_pt.value
         h = w * spec.aspect_ratio
@@ -162,6 +172,8 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
         doc_fonts["_snap_scale"] = 1.0 if abs(f - 1.0) < 1e-3 else f
         lines = {t.id: t for t in el.texts}
         pars = {p.id: p for p in pl.paragraphs}
+        for p in pl.paragraphs:
+            units_of[p.id] = [_unit(lines[lid], j) for lid in p.line_ids if lid in lines for j, r in enumerate(lines[lid].runs) if _measured_run(r)]
         text_boxes: list[StyledTextBox] = []
         for tb in pl.text_boxes:
             sps: list[StyledParagraph] = []
@@ -285,7 +297,7 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
     if doc.intent.target_size is not None:
         ts = doc.intent.target_size
         styled = fit_to_size(styled, to_pt(ts.width, ts.unit), to_pt(ts.height, ts.unit), c["box_width_slack_pt"])
-    return _apply_corrections(styled, corrections, subs)
+    return _apply_corrections(styled, corrections, subs, units_of)
 
 
 # ---------- s5.output_size：輸出尺寸 ----------
@@ -626,8 +638,9 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
         for pid in cl.paragraph_ids:
             by_group.setdefault(bool(cl.header), []).extend(lines[i] for i in pars[pid].line_ids)
     settled: dict = {}
+    decisions: dict = {}  # 判斷點的判斷（id(段) → [s5.font, s5.bold]），逐格取用時 commit
     for g_lines in by_group.values():
-        settled.update(_settle(g_lines, w, c, doc_fonts or {}))
+        settled.update(_settle(g_lines, w, c, doc_fonts or {}, decisions))
     cells = []
     for cl in t.cells:
         l, top, r, b = cl.quad.bbox
@@ -638,7 +651,7 @@ def _table(t, el: ElementList, pl, lines: dict, w: float, c: dict, subs: dict, s
             p = pars[pid]
             p_lines = [lines[i] for i in p.line_ids]
             cell_lines += p_lines
-            runs = _runs(p_lines, p.joiners, w, c, subs, doc_fonts, settled=settled)
+            runs = _runs(p_lines, p.joiners, w, c, subs, doc_fonts, settled=settled, decisions=decisions)
             par_src.append((p_lines, p.joiners, p.line_pitch))
             sps.append(StyledParagraph(id=p.id, runs=runs, align=p.alignment.value, role=Role.BODY, source_line_count=len(p.line_ids)))
         if cell_lines:
@@ -1111,19 +1124,55 @@ def bold_samples(elements: list[ElementList], w_of: dict[int, float]) -> list[tu
     return out
 
 
-def _relative_bold(pt: float, ratio: float, samples, c: dict) -> bool | None:
-    """同字級群組（±25%）中，筆畫粗細比的加權中位數當作「一般粗細」；明顯更粗才算粗體。群組裡的其他字太少時回傳 None（交給③的判斷）。"""
+def _bold_group(pt: float, samples, c: dict) -> tuple[float | None, int]:
+    """同字級群組（±25%）的（筆畫粗細比的加權中位數, 字數）。群組的字數不到 bold_group_min_chars 時中位數是 None。
+    _relative_bold() 的規則與判斷點 s5.bold 的特徵（group_ratio、group_chars）共用這一份計算。"""
     group = sorted((r, n) for p_, r, n in samples if abs(p_ - pt) <= 0.25 * pt)
-    if sum(n for _, n in group) < c.get("bold_group_min_chars", 30):
-        return None
     total = sum(n for _, n in group)
+    if total < c.get("bold_group_min_chars", 30):
+        return None, total
     acc, median = 0.0, group[-1][0]
     for r, n in group:
         acc += n
         if acc >= total / 2:
             median = r
             break
-    return ratio >= median * c.get("bold_relative_ratio", 1.3)
+    return median, total
+
+
+def _relative_from_group(ratio: float, median: float | None, c: dict) -> bool | None:
+    return None if median is None else ratio >= median * c.get("bold_relative_ratio", 1.3)
+
+
+def _relative_bold(pt: float, ratio: float, samples, c: dict) -> bool | None:
+    """同字級群組（±25%）中，筆畫粗細比的加權中位數當作「一般粗細」；明顯更粗才算粗體。群組裡的其他字太少時回傳 None（交給③的判斷）。"""
+    median, _ = _bold_group(pt, samples, c)
+    return _relative_from_group(ratio, median, c)
+
+
+def _measured_run(r: TextRun) -> bool:
+    """經過判斷點的字：量測來的（不是從檔案直接讀出來的）而且不是空白。"""
+    return r.font_size.source != Provenance.EXACT and bool(r.text.strip())
+
+
+def _unit(line: TextLine, j: int) -> str:
+    """判斷點的單位 id：③那一行的 id ＋ 這段字在 TextLine.runs 裡的索引（規格 1「單位」）。"""
+    return f"{line.id}#{j}"
+
+
+def _page_median_rel(el: ElementList) -> float | None:
+    """一頁所有量測字段的相對字級（③的字高 ÷ 頁寬）以字數加權的中位數；s5.bold 的 size_rel_page 用它當分母。
+    用相對字級（不乘頁寬）：同一張圖改成 A4 或 A3，這個值不變。"""
+    sizes = sorted((r.font_size.value, len(r.text.strip())) for t in el.texts for r in t.runs if _measured_run(r))
+    if not sizes:
+        return None
+    total = sum(n for _, n in sizes)
+    acc = 0.0
+    for v, n in sizes:
+        acc += n
+        if acc >= total / 2:
+            return v
+    return sizes[-1][0]
 
 
 def document_fonts(elements: list[ElementList]) -> dict[str, str]:
@@ -1141,14 +1190,20 @@ def document_fonts(elements: list[ElementList]) -> dict[str, str]:
     return {k: v.most_common(1)[0][0] for k, v in votes.items() if v}
 
 
-def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict) -> dict[int, tuple[float, float, str, float, bool, bool]]:
+def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict, decisions: dict | None = None) -> dict[int, tuple[float, float, str, float, bool, bool]]:
     """量測產線的段落內定案（s5.font、s5.font_size 的「同段投票」）：
     - 字級：段落內依「字數 × 信心值」取加權中位數；誤差範圍內（或差距小於 6%）的段一律用中位數，真的不同才保留。
     - 字型：同一書寫系統的段投票；某段自己的第一名信心低、或投票結果在它的前三名候選裡，就改用投票結果；
       整段都不可靠時用整份文件的字型。
     - 粗體與斜體：信心低的段跟隨段落多數。
-    回傳（段的 id → 字級 pt、字級誤差 pt、字型、字型信心、粗體、斜體）。精確擷取的段不處理。"""
-    runs = [r for ln in lines for r in ln.runs if r.font_size.source != Provenance.EXACT and r.text.strip()]
+    回傳（段的 id → 字級 pt、字級誤差 pt、字型、字型信心、粗體、斜體）。精確擷取的段不處理。
+
+    字型與粗體是學習系統的判斷點（s5.font、s5.bold，見 mortise/decide）：上面的規則照舊先算好，再交給 choose()；
+    這次執行有這個判斷點 × 這頁輸入分組的模型、而且模型有把握時才改用模型的答案，沒有模型時結果與規則完全相同。
+    給了 decisions 就把每段字的判斷寫進 decisions[id(段)]（[s5.font, s5.bold]），由 _runs() 真的寫進成品時 commit()。
+    特徵只用這裡本來就算好的量與規則的答案，不用其他段字的模型答案（規格 2.2 的框架規定）。"""
+    picked = [(ln, j, r) for ln in lines for j, r in enumerate(ln.runs) if _measured_run(r)]
+    runs = [r for _, _, r in picked]
     if not runs:
         return {}
     sizes = sorted((r.font_size.value * w, len(r.text.strip()) * max(r.font_size.confidence, 0.05)) for r in runs)
@@ -1165,11 +1220,22 @@ def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict) -> dict[i
             top = _candidates(r, c)[0]
             votes[_script(r.text)][top.name] += len(r.text.strip()) * max(r.font_size.confidence, 0.05) * max(top.score, 0.05)
     bold_votes = sum((1 if r.bold.value else -1) * r.bold.confidence * len(r.text.strip()) for r in runs)
+    # 判斷點的頁面脈絡與特徵用的量（都是本來就有的量，不另做影像運算）
+    group = doc_fonts.get("_page_group", UNKNOWN_GROUP)
+    paper = bool(doc_fonts.get("_page_paper"))
+    px_w = doc_fonts.get("_page_px_w") or None
+    page_med = doc_fonts.get("_page_median_rel")
+    page_med_pt = page_med * w if page_med else None
+    bold_weight = sum(r.bold.confidence * len(r.text.strip()) for r in runs)
+    para_vote = bold_votes / bold_weight if bold_weight > 0 else 0.0
+    samples = doc_fonts.get("_bold_samples")
     out = {}
-    for r in runs:
-        pt = r.font_size.value * w
+    for ln, j, r in picked:
+        raw_pt = r.font_size.value * w
+        pt = raw_pt
         err = (r.font_size.error or 0.0) * w
-        few = len(r.text.strip()) <= 3 or r.font_size.confidence < 0.5  # 字太少或量不準：容許差距放寬
+        n_chars = len(r.text.strip())
+        few = n_chars <= 3 or r.font_size.confidence < 0.5  # 字太少或量不準：容許差距放寬
         rel = c.get("settle_size_rel", 0.06) * (2.5 if few else 1.0)
         if abs(pt - median) <= max(2 * err, rel * median):
             pt, err = median, min(err, 0.5 * median * c.get("settle_size_rel", 0.06))
@@ -1186,11 +1252,44 @@ def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict) -> dict[i
             family, conf = winner, max(own_conf, 0.5)
         if (family is None or (weak_vote and conf < 0.3)) and doc_fonts.get(script):
             family, conf = doc_fonts[script], 0.4  # 整段都不可靠（例如單獨一個頁碼）：用整份文件的字型
-        bold = r.bold.value if r.bold.confidence >= 0.7 else bold_votes > 0
-        if r.stroke_ratio and doc_fonts.get("_bold_samples"):
-            rel = _relative_bold(pt, r.stroke_ratio, doc_fonts["_bold_samples"], c)  # 相對同字級文字的筆畫粗細
-            if rel is not None:
-                bold = rel
+        unit = _unit(ln, j)
+        # ---------- 判斷點 s5.font：候選＝自己的前 5 名、段落投票的贏家、整份文件的字型（規則的答案一定在裡面）
+        rule_family = family or "unknown"
+        doc_font = doc_fonts.get(script)
+        own_list = [(fc.name, fc.score) for fc in cands]
+        f_cands = s5_font.candidates([nm for nm, _ in own_list], winner, doc_font, rule_family)
+        f_rows = s5_font.rows(
+            f_cands, own=own_list, votes=votes[script], winner=winner,
+            winner_strength=max((_candidates(x, c)[0].score for x in backers), default=0.0), doc_font=doc_font,
+            chars=n_chars, size_conf=r.font_size.confidence, cjk=script == "cjk", paper=paper, para_runs=len(runs), rule_family=rule_family,
+        )
+        d_font = decide.choose("s5.font", unit, group, f_rows, f_cands, f_cands.index(rule_family), float(conf))
+        if d_font.by == "model":
+            family, conf = f_cands[d_font.choice], float(d_font.model_conf or 0.0)
+        # ---------- 判斷點 s5.bold：規則＝③有把握就用③、否則跟段落多數；量得到筆畫粗細時以同字級群組的相對粗細為準
+        if r.bold.confidence >= 0.7:
+            bold, source = r.bold.value, "s3"
+        else:
+            bold, source = bold_votes > 0, "para"
+        grp, rel_b = None, None
+        if r.stroke_ratio and samples:
+            grp = _bold_group(pt, samples, c)  # 相對同字級文字的筆畫粗細
+            rel_b = _relative_from_group(r.stroke_ratio, grp[0], c)
+            if rel_b is not None:
+                bold, source = rel_b, "relative"
+        b_row = s5_bold.row(
+            stroke_ratio=r.stroke_ratio, size_pt=raw_pt, page_median_pt=page_med_pt, para_median_pt=median, size_rel=r.font_size.value,
+            page_px_w=px_w, s3_bold=r.bold.value, s3_bold_conf=r.bold.confidence, para_vote=para_vote, group=grp, rel_bold=rel_b,
+            chars=n_chars, cjk=script == "cjk", paper=paper, size_conf=r.font_size.confidence,
+            font_top_score=cands[0].score if cands else None,
+        )
+        b_conf = s5_bold.rule_conf(source=source, s3_conf=r.bold.confidence, para_vote=para_vote, group_ratio=b_row["group_ratio"],
+                                   threshold=c.get("bold_relative_ratio", 1.3))
+        d_bold = decide.choose("s5.bold", unit, group, [b_row], list(BINARY_LABELS), 1 if bold else 0, b_conf)
+        if d_bold.by == "model":
+            bold = bool(d_bold.choice)
+        if decisions is not None:
+            decisions[id(r)] = [d_font, d_bold]
         italic = r.italic.value
         out[id(r)] = (pt, err, family or "unknown", conf, bold, italic)
     # 定案成同一個字級的段，吸附時要用同一個容差，否則同一行的字可能一段吸到整數、一段保留原值（例如標題變成兩種字級、被當成兩層標題）
@@ -1200,14 +1299,18 @@ def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict) -> dict[i
     return {k: (v[0], widest[round(v[0], 6)], *v[2:]) for k, v in out.items()}
 
 
-def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: dict[str, str], doc_fonts: dict[str, str] | None = None, settled: dict | None = None, snap: bool = True) -> list[StyledRun]:
+def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: dict[str, str], doc_fonts: dict[str, str] | None = None, settled: dict | None = None, snap: bool = True, decisions: dict | None = None) -> list[StyledRun]:
     """把一段的各行接起來，樣式相同的相鄰文字併成一段。量測產線的值先做段落內定案（_settle）；
-    呼叫端已經在更大的範圍定案過（例如整張表格，見 _table）就傳 settled 進來。
-    snap=False 時字級不吸附格點（給 _keep_breaks 比較斷行用）。"""
+    呼叫端已經在更大的範圍定案過（例如整張表格，見 _table）就傳 settled 進來，同時傳那次定案的 decisions。
+    snap=False 時字級不吸附格點（給 _keep_breaks 比較斷行用）。
+    判斷點：snap=True 而且真的取用 settled 的那段字，才 commit() 它的判斷（試算的那次不算，見規格 2.3）。"""
     step = f"{NAME}.font_size@{VERSION}"
     snap_scale = float((doc_fonts or {}).get("_snap_scale", 1.0))
     if settled is None:
-        settled = _settle(lines, w, c, doc_fonts or {})
+        decisions = {}
+        settled = _settle(lines, w, c, doc_fonts or {}, decisions)
+    elif decisions is None:
+        decisions = {}  # 呼叫端只給了定案、沒給判斷：沒有東西可以 commit
     out: list[StyledRun] = []
     for i, line in enumerate(lines):
         for j, r in enumerate(line.runs):
@@ -1216,6 +1319,9 @@ def _runs(lines: list[TextLine], joiners: list[str], w: float, c: dict, subs: di
                 text = joiners[i - 1] + text
             if id(r) in settled:
                 pt, err, family, fconf, bold, italic = settled[id(r)]
+                if snap:
+                    for d in decisions.get(id(r), ()):
+                        decide.commit(d)
                 size = _snap_size(pt, c, r.font_size, step, err, snap_scale) if snap else measured(round(pt, 3), r.font_size.confidence, r.font_size.source, step, error=err or None)
                 font = _font(r, subs, family, fconf)
             elif not snap:
@@ -1397,14 +1503,34 @@ def _tag_styles(page: StyledPage, sig_to_id: dict[tuple, str]) -> StyledPage:
 # ---------- 修正單 ----------
 
 
-def _apply_corrections(doc: StyledDoc, corrections: list[Correction], subs: dict[str, str]) -> StyledDoc:
+_STYLE_FIELDS = ("bold", "italic", "font_family")  # 第一期指向表格儲存格時一律略過的修正（規格 2.3）
+
+
+def _as_bool(v) -> bool | None:
+    """粗體、斜體修正的值：JSON 布林（API 已經檢查過）；為了舊資料也認 "true"／"false"、1／0。認不得 → None（略過這張修正）。"""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)) and v in (0, 1):
+        return bool(v)
+    if isinstance(v, str) and v.strip().lower() in ("true", "false", "1", "0"):
+        return v.strip().lower() in ("true", "1")
+    return None
+
+
+def _apply_corrections(doc: StyledDoc, corrections: list[Correction], subs: dict[str, str], units_of: dict[str, list[str]] | None = None) -> StyledDoc:
     """⑤接受的修正（指定文字框或段落的編號）：
-    font_family、font_size_pt、color（十六進位）、align、text（改一段的文字，指名段落編號）；
+    font_family、font_size_pt、color（十六進位）、align、text（改一段的文字，指名段落編號）、
+    bold、italic（值是 true／false：把目標文字框或段落的每一段字都設成這個值）；
     （⑦驗證為某個格式的渲染差異開的修正單，例如 PowerPoint 的框寬與位移，送給⑥該格式的輸出器，不改成品文件。）
     表格儲存格（編號為「表格編號#列,欄」）的 formula：值為 accept 表示採用推論的公式，或直接給公式，空值表示不用公式。
+    第一期表格儲存格不接受 bold、italic、font_family 修正：指向儲存格的這三種修正一律略過。
+    units_of（段落 id → 這段裡的判斷點單位）：套用 bold、font_family 時，對每個受影響的單位呼叫 override()，
+    追蹤裡記成使用者的答案（italic 沒有判斷點，不呼叫）。
     """
     if not corrections:
         return doc
+    units_of = units_of or {}
+    corrections = [c for c in corrections if not (c.field in _STYLE_FIELDS and "#" in (c.element_id or ""))]
     pages = []
     for page in doc.pages:
         tables = []
@@ -1442,9 +1568,22 @@ def _apply_corrections(doc: StyledDoc, corrections: list[Correction], subs: dict
                         if head is not None:
                             paragraphs[i] = p.model_copy(update={"runs": [head.model_copy(update={"text": str(c.new_value)})], "text_locked": True})
                         continue
+                    flag = _as_bool(c.new_value) if c.field in ("bold", "italic") else None
+                    if c.field in ("bold", "italic") and flag is None:
+                        continue  # 值認不得：不動這一段
+                    if c.field == "bold":
+                        for u in units_of.get(p.id, ()):
+                            decide.override("s5.bold", u, BINARY_LABELS[1] if flag else BINARY_LABELS[0])
+                    elif c.field == "font_family":
+                        for u in units_of.get(p.id, ()):
+                            decide.override("s5.font", u, str(c.new_value))
                     runs = []
                     for r in p.runs:
-                        if c.field == "font_family":
+                        if c.field == "bold":
+                            r = r.model_copy(update={"bold": flag})
+                        elif c.field == "italic":
+                            r = r.model_copy(update={"italic": flag})
+                        elif c.field == "font_family":
                             vf, sub = verification_font(str(c.new_value), subs, r.font.east_asian)
                             fam = measured(str(c.new_value), 1.0, Provenance.USER, "user").model_copy(update={"locked": True})
                             r = r.model_copy(update={"font": r.font.model_copy(update={"family": fam, "verification_family": vf, "is_substituted": sub})})

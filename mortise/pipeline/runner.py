@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import shutil
 from pathlib import Path
 from typing import Any, Callable, Optional, Type, TypeVar
@@ -17,6 +18,10 @@ from pydantic import BaseModel
 from ..artifacts import Correction, CorrectionSource, ElementList, FidelityReport, Intent, Layout, OutputFile, PageSpec, SourceDoc, StyledDoc
 from ..artifacts.layout import PageLayout
 from ..config import Config
+from ..decide import model as decide_model
+from ..decide import runtime as decide_runtime
+from ..decide import slots as decide_slots
+from ..decide import trace as decide_trace
 from ..stages import s1_input, s2_page, s3_recognize, s4_structure, s5_settings, s6_export, s7_verify
 from .store import Store, atomic_write_text
 
@@ -37,6 +42,17 @@ def _digest(*parts: Any) -> str:
 def _corr_key(c: Any) -> str:
     """修正單（job.json 裡的 dict）的比對鍵：內容完全相同就是同一張。"""
     return json.dumps(c, sort_keys=True, ensure_ascii=False)
+
+
+# ②到⑤的修正單一律以「使用者的修正」套用（信心 1.0、上鎖），所以只接受來源是使用者的（規格 5.1 第 1 項）。
+# 真的分來源（AI 的修正不上鎖、不蓋過使用者）是第二期的事；在那之前，任何別的來源都拒絕。
+USER_ONLY_STAGES = (2, 3, 4, 5)
+
+
+def decide_key(cfg: Config, stage: int, groups: Any) -> str:
+    """這個階段的判斷指紋：這份文件的頁面分組裡，有這個階段的判斷點模型生效時才非空（規格 2.3、2.6）。
+    快取鍵只在非空時多一段；沒有模型時鍵一個位元都不變。"""
+    return decide_model.fingerprint(getattr(cfg, "models", None), stage, groups)
 
 
 class Pipeline:
@@ -87,13 +103,21 @@ class Pipeline:
         return [Correction.model_validate(c) for c in self.state["corrections"]]
 
     def add_corrections(self, corrections: list[Correction]) -> None:
-        """加入修正單（使用者或 AI）。下次 run() 會從受影響的階段重跑。"""
+        """加入修正單。下次 run() 會從受影響的階段重跑。
+        送給②到⑤的修正單必須是使用者的（見 USER_ONLY_STAGES）；有任何一張不是，就一張都不加、丟 ValueError。"""
+        bad = [c for c in corrections if c.target_stage in USER_ONLY_STAGES and c.source != CorrectionSource.USER]
+        if bad:
+            raise ValueError(f"②到⑤的修正單只接受使用者送出的（收到來源「{getattr(bad[0].source, 'value', bad[0].source)}」），這批修正單都沒有加入。")
         self.state["corrections"].extend(c.model_dump(mode="json") for c in corrections)
         self._save_state()
 
     def _for_stage(self, stage: int, page: Optional[int] = None) -> list[Correction]:
         every = self.corrections + [Correction.model_validate(c) for c in self.state["verify_corrections"]]
-        return [c for c in every if c.target_stage == stage and (page is None or c.page_index is None or c.page_index == page)]
+        out = [c for c in every if c.target_stage == stage and (page is None or c.page_index is None or c.page_index == page)]
+        if stage in USER_ONLY_STAGES and any(c.source != CorrectionSource.USER for c in out):
+            # 例如有人手改了 job.json：不讓它被當成使用者的修正上鎖
+            raise PipelineError(f"這份工作裡有不是使用者送出的修正單（給第 {stage} 階段），為了不把它當成你的修正，這次不處理。")
+        return out
 
     # ---------- 快取 ----------
     def _cached(self, stage: int, name: str, cls: Type[M], key: str, fn: Callable[[], M], page: Optional[int] = None) -> tuple[M, str]:
@@ -101,10 +125,37 @@ class Pipeline:
             self.on_event({"stage": stage, "stage_name": STAGE_NAMES[stage], "page": page, "status": "cached"})
             return self.store.load(name, cls), self.store.hash_of(name)
         self.on_event({"stage": stage, "stage_name": STAGE_NAMES[stage], "page": page, "status": "start"})
-        artifact = fn()
+        trace_name = decide_trace.ARTIFACT_OF_STAGE.get(stage)
+        if trace_name is None:
+            artifact = fn()
+        else:
+            # ⑤⑦：判斷點用這次的模型組判斷，被寫進產物的判斷與量測備註記在收集器裡；先寫追蹤旁檔，再存產物（規格 2.3）
+            groups = dict(getattr(self, "_page_groups", None) or {})
+            with decide_runtime.collecting(getattr(self.cfg, "models", None), groups) as col:
+                artifact = fn()
+            self._write_trace(trace_name, key, groups, col)
         digest = self.store.save(name, artifact, key)
         self.on_event({"stage": stage, "stage_name": STAGE_NAMES[stage], "page": page, "status": "done"})
         return artifact, digest
+
+    def _write_trace(self, artifact: str, key: str, groups: dict[int, str], col: "decide_runtime.Collector") -> None:
+        """追蹤旁檔 <工作>/decisions/<產物名>.jsonl。寫不成（例如磁碟問題）不讓轉檔失敗：刪掉舊的旁檔，
+        免得留下跟新產物對不上的追蹤（讀的人本來就用表頭的 key 核對）。"""
+        from .. import engine
+
+        try:
+            try:
+                ai_on = bool(getattr(self._ai(), "enabled", False))
+            except Exception:  # noqa: BLE001
+                ai_on = False
+            head = decide_trace.header(artifact, key, engine.cached_version(self.cfg), decide_key(self.cfg, 5, groups.values()), ai_on, groups)
+            decide_trace.write(self.dir, artifact, head, col.rows())
+        except Exception as e:  # noqa: BLE001
+            try:
+                decide_trace.path(self.dir, artifact).unlink(missing_ok=True)
+            except OSError:
+                pass
+            logging.getLogger(__name__).warning("追蹤旁檔 %s 寫不成（%s），這次沒有追蹤。", artifact, type(e).__name__)
 
     # ---------- 執行 ----------
     def run(self) -> FidelityReport:
@@ -168,6 +219,8 @@ class Pipeline:
         # ① 輸入
         k1 = _digest(s1_input.VERSION, cfg.key("input"), hashlib.sha256(source.read_bytes()).hexdigest(), intent.model_dump(mode="json"))
         doc, h1 = self._cached(1, "s1/source_doc", SourceDoc, k1, lambda: s1_input.run(source, self.state["filename"], intent, cfg, store))
+        # 每頁的輸入分組（判斷點用哪個模型、追蹤表頭、⑤的判斷指紋都看它）
+        self._page_groups = {ref.page_index: decide_slots.group_of(ref.input_type.value) for ref in doc.pages}
 
         specs: list[PageSpec] = []
         elements: list[ElementList] = []
@@ -200,7 +253,11 @@ class Pipeline:
         layout, h4d = self._cached(4, "s4/layout", Layout, k4d, lambda: s4_structure.run_document(page_layouts, elements, cfg))
         # ⑤ 設定
         c5 = self._for_stage(5)
-        k5 = _digest(s5_settings.VERSION, cfg.key("settings", "fonts", "page_sizes"), h1, h2s, h3s, h4d, [c.model_dump(mode="json") for c in c5])
+        k5_parts: list[Any] = [s5_settings.VERSION, cfg.key("settings", "fonts", "page_sizes"), h1, h2s, h3s, h4d, [c.model_dump(mode="json") for c in c5]]
+        fp5 = decide_key(cfg, 5, self._page_groups.values())
+        if fp5:  # 有⑤的判斷點模型對這份文件生效時才多一段；沒有時鍵一個位元都不變
+            k5_parts.append({"dm": fp5})
+        k5 = _digest(*k5_parts)
         styled, h5 = self._cached(5, "s5/styled_doc", StyledDoc, k5, lambda: s5_settings.run(doc, specs, elements, layout, cfg, c5))
         # ⑥ 輸出
         outputs: list[OutputFile] = []

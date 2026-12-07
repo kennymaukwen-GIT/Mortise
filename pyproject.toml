@@ -33,6 +33,7 @@ dependencies = [
 [project.optional-dependencies]
 api = ["fastapi>=0.110", "uvicorn>=0.29", "python-multipart>=0.0.9"]
 dev = ["pytest>=8.0", "httpx>=0.27"]
+learn = ["scikit-learn>=1.9.1,<1.10"]
 
 [project.scripts]
 mortise = "mortise.cli:main"
