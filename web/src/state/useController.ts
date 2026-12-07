@@ -33,7 +33,8 @@ export interface Controller {
   convert(): Promise<void>;
   cancel(): Promise<void>;
   retry(): Promise<void>;
-  correct(items: CorrectionIn[]): Promise<void>;
+  /** Send corrections and follow the re-run. With send, the caller posts them its own way (returns whether a re-run started). */
+  correct(items: CorrectionIn[], send?: () => Promise<boolean>): Promise<void>;
   startOver(): void;
   deleteFromServer(): Promise<void>;
   openJob(job: RecentJob): Promise<void>;
@@ -394,11 +395,15 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
   }, [convert]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const correct = useCallback(
-    async (items: CorrectionIn[]) => {
+    async (items: CorrectionIn[], send?: () => Promise<boolean>) => {
       const s = stateRef.current;
-      if (!s.jobId || !items.length) return;
+      if (!s.jobId || (!items.length && !send)) return;
       const id = s.jobId;
-      await api.postCorrections(id, items); // throws to the caller (the dialog shows the error)
+      // send: the caller asks the server itself (quick check: POST /labels/apply, which works out what to apply under the job's
+      // lock so two windows cannot apply the same fixes twice); false means nothing re-runs, so there is nothing to follow.
+      if (send) {
+        if (!(await send())) return;
+      } else await api.postCorrections(id, items); // throws to the caller (the dialog shows the error)
       dispatch({ type: "RERUN_START" });
       follow(id);
     },

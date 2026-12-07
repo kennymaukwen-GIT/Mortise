@@ -510,6 +510,10 @@ def test_no_consent_stays_in_job(client, scan):
     assert (_pipe(job_id).dir / "labels" / "labels.json").exists()
     samples = Path(appmod.JOBS.feedback_root) / "samples"
     assert not samples.exists() or not list(samples.glob(f"{job_id}__*"))
+    # 校正提示：沒勾同意的工作不算進去（counted false）；?calibration=false 不算校準（結果卡片的入口用）
+    s = client.get(f"/api/jobs/{job_id}/labels").json()
+    assert s["consented"] is False and s["calibration"]["counted"] is False and s["calibration"]["scope"] == "consented"
+    assert client.get(f"/api/jobs/{job_id}/labels?calibration=false").json()["calibration"] is None
 
 
 def test_apply_then_locked(client, scan):

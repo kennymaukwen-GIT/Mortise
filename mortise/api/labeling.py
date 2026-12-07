@@ -1234,17 +1234,17 @@ def _check_job(pipe) -> None:
 
 
 @router.get("/api/jobs/{job_id}/labels")
-def labels_summary(job_id: str) -> dict[str, Any]:
+def labels_summary(job_id: str, calibration: bool = Query(True, description="false：不算 calibration（結果卡片的入口只要知道有沒有還沒套用的修正）")) -> dict[str, Any]:
     """回答的統計：answered（對＋錯）、right、wrong、fixed（錯而且給了答案）、skipped、pending（還沒套用的修正，CorrectionIn 格式）、
     applied（已套用、鎖定、而且現在還有效的）、orphaned（改好的字對不到現在的元素：②重跑後那一塊找不到了，見「重新對位」）、
     undoable（可以復原的最後一題的 answer_id）、consented、
     calibration（會進到校準的答案——這台伺服器上勾了同意的工作的快速檢查文字題：rows、right、wrong、by_method、more_total 還差幾筆、
     more_right、more_wrong；ready 現在夠不夠建校準表、ece 加權後的校準誤差（不夠時是 null）、more_answers 大約還要答幾題（網頁的
     「再累積 N 筆」）、noisy 建得出表但筆數少（雜訊大）、this_job 這份工作自己的筆數、counted 這份工作算不算進去（有沒有勾同意））。
-    只讀，不寫任何檔案。"""
+    只讀，不寫任何檔案。calibration=false 時 calibration 為 null（省掉讀其他工作的答案）。"""
     pipe = _pipe(job_id)
     labels = _read(pipe)
-    return _summary(pipe, labels, _context(pipe, job_id, labels), job_id, calibration=True)
+    return _summary(pipe, labels, _context(pipe, job_id, labels), job_id, calibration=calibration)
 
 
 @router.post("/api/jobs/{job_id}/labels")

@@ -37,7 +37,8 @@ export interface StageProps {
   onDropFile: (f: File) => void;
   onCancel: () => void;
   onRetry: () => void;
-  onCorrect: (items: CorrectionIn[]) => Promise<void>;
+  /** Send corrections and follow the re-run; with send, the caller posts them its own way (quick check: POST /labels/apply). */
+  onCorrect: (items: CorrectionIn[], send?: () => Promise<boolean>) => Promise<void>;
   /** A request about the current job failed with 404: check whether the job is gone. */
   onJobMissing: () => void;
   /** Ratings and reports of the job on screen. */
@@ -758,7 +759,7 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
               <span className="review-bar__action">{review.page === index + 1 ? t("review.action") : t("review.go", { n: review.page })}</span>
             </button>
           )}
-          {quickEntry && <QuickLabelEntry onOpen={() => setQuick(true)} />}
+          {quickEntry && <QuickLabelEntry onOpen={() => setQuick(true)} jobId={state.jobId} refresh={quick} />}
           {view === "overlay" && <p className="stage-note">{t("view.overlayHint")}</p>}
           {state.editMode && view === "result" && (
             <p className="stage-note" aria-live="polite">

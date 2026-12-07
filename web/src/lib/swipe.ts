@@ -34,9 +34,12 @@ export interface SwipePoint {
 }
 
 /** 放手時的速度：最後一個點和「放手前 windowMs 毫秒內最早的點」之間的平均（像素／毫秒）。
- *  只看最後一小段，所以「先按住不動、再快速一甩」也量得到甩的那一下；只有一個點時是 0。 */
-export function releaseVelocity(points: SwipePoint[], windowMs: number = SWIPE_DEFAULTS.releaseWindowMs): { vx: number; vy: number } {
-  const n = points.length;
+ *  只看最後一小段，所以「先按住不動、再快速一甩」也量得到甩的那一下；只有一個點時是 0。
+ *  放手的那一點如果和最後一次移動在同一個位置、而且只隔 idleMs 毫秒以內（觸控事件本來的間隔），不算進來，免得把甩的速度攤薄；
+ *  停住超過 idleMs 才放手，那一點會算進來，速度接近 0（停下來再放開不算甩）。 */
+export function releaseVelocity(points: SwipePoint[], windowMs: number = SWIPE_DEFAULTS.releaseWindowMs, idleMs = 50): { vx: number; vy: number } {
+  let n = points.length;
+  if (n >= 3 && points[n - 1].x === points[n - 2].x && points[n - 1].y === points[n - 2].y && points[n - 1].t - points[n - 2].t <= idleMs) n -= 1;
   if (n < 2) return { vx: 0, vy: 0 };
   const last = points[n - 1];
   let first = points[n - 2];

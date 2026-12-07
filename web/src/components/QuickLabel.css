@@ -316,6 +316,26 @@
   background: rgba(255, 230, 90, 0.2);
   font-size: 13px;
 }
+/* 提示列裡有按鈕（「現在重送」、上次改好的字「套用」）：字與按鈕排成一列，窄螢幕會換行 */
+.ql-warn--row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 4px;
+}
+.ql-warn--row > span {
+  flex: 1 1 12em;
+}
+.ql-btn--small {
+  min-height: 44px;
+  padding: 0 12px;
+  font-size: 14px;
+}
+.ql-entry__pending {
+  color: #ffe65a;
+  font-weight: 600;
+}
 
 /* 結果畫面上的入口（在 .stage-notes 裡） */
 .ql-entry {
