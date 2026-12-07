@@ -1,0 +1,3517 @@
+{
+ "schema": "mortise.scorecard/1",
+ "engine": {
+  "version": "mortise-0.1.0+s1v3.s2v10.s3v3.s4v5.s5v8.s6v7.s7v9-cfg16999bf2-ocrbbb248-uv753d-src48151b70",
+  "name": "楠狐-23",
+  "components": {
+   "package": "0.1.0",
+   "stages": {
+    "s1": "3",
+    "s2": "10",
+    "s3": "3",
+    "s4": "5",
+    "s5": "8",
+    "s6": "7",
+    "s7": "9"
+   },
+   "config": {
+    "hash": "16999bf2",
+    "sections": [
+     "ai",
+     "export",
+     "fonts",
+     "input",
+     "output_sizes",
+     "page",
+     "page_sizes",
+     "recognize",
+     "settings",
+     "structure",
+     "verify"
+    ]
+   },
+   "ocr": {
+    "files": {
+     "det": {
+      "file": "PP-OCRv6_det_small.onnx",
+      "path": null,
+      "sha256": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+      "bundled": true
+     },
+     "rec": {
+      "file": "PP-OCRv6_rec_small.onnx",
+      "path": null,
+      "sha256": "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884",
+      "bundled": true
+     },
+     "cls": {
+      "file": "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+      "path": null,
+      "sha256": "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
+      "bundled": true
+     }
+    },
+    "hash": "bbb24835"
+   },
+   "uvdoc": {
+    "mode": "auto",
+    "sha256": "753ddb43b021f55437c4f3f62a38e35a894b604700e554b4c804f912d60c9cf3",
+    "file": "uvdoc2d-7e90861b8a51.onnx",
+    "tag": "753d"
+   },
+   "source": {
+    "files": 77,
+    "hash": "48151b70"
+   },
+   "verify_engine": "LibreOffice 24.2.7.2 420(Build:2)"
+  }
+ },
+ "suite": "full",
+ "seed": 0,
+ "outputs": [
+  "pdf",
+  "svg",
+  "pptx",
+  "docx_flow",
+  "xlsx"
+ ],
+ "created": "2026-12-07T07:21:59",
+ "machine": {
+  "cpus": 4,
+  "python": "3.13.18",
+  "system": "Linux",
+  "load_at_start": 1.9296875,
+  "jobs": 2,
+  "fingerprint": {
+   "format": "mortise.machine/1",
+   "system": "Linux",
+   "arch": "x86_64",
+   "os": "Ubuntu 24.04.5 LTS",
+   "libc": "glibc 2.39",
+   "cpu": {
+    "model": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cores": 4,
+    "flags": "fcffb7e7"
+   },
+   "python": "3.13.18 (CPython)",
+   "packages": {
+    "numpy": "2.5.3",
+    "scipy": "1.18.1",
+    "onnxruntime": "1.29.0",
+    "opencv": "5.1.0.95",
+    "pillow": "12.3.0",
+    "pypdfium2": "5.13.0",
+    "pikepdf": "10.18.2",
+    "rapidocr": "3.10.0",
+    "fonttools": "4.68.0",
+    "uharfbuzz": "0.57.0",
+    "freetype-py": "2.5.1",
+    "resvg-py": "0.5.0",
+    "reportlab": "5.0.1",
+    "python-pptx": "1.0.2",
+    "python-docx": "1.2.0",
+    "xlsxwriter": "3.2.9",
+    "lxml": "6.1.3",
+    "opencc": "0.1.7"
+   },
+   "blas": "scipy-openblas 0.3.34.106.0",
+   "libreoffice": "LibreOffice 24.2.7.2 420(Build:2)",
+   "fonts": {
+    "count": 111,
+    "hash": "3f056566c2a9"
+   },
+   "hash": "f82555177e4d"
+  }
+ },
+ "ai": {
+  "pipeline_ai": "off",
+  "ai": null,
+  "provider": "NullProvider",
+  "providers": [
+   "NullProvider"
+  ],
+  "pipeline_ai_in_workers": [
+   "off"
+  ]
+ },
+ "wall_seconds": 434.1,
+ "items": [
+  {
+   "name": "slide_basic.pdf",
+   "source": "fixture:slide_basic.pdf",
+   "group": "簡報",
+   "variants": [
+    "screenshot",
+    "scan",
+    "photo",
+    "curved_bend"
+   ],
+   "pages": 1
+  },
+  {
+   "name": "slide_dark.pdf",
+   "source": "fixture:slide_dark.pdf",
+   "group": "簡報",
+   "variants": [
+    "screenshot",
+    "photo"
+   ],
+   "pages": 1
+  },
+  {
+   "name": "deck.pdf",
+   "source": "fixture:deck.pdf",
+   "group": "簡報",
+   "variants": [
+    "screenshot",
+    "photo"
+   ],
+   "pages": 2
+  },
+  {
+   "name": "doc_a4.pdf",
+   "source": "fixture:doc_a4.pdf",
+   "group": "文件",
+   "variants": [
+    "screenshot",
+    "scan",
+    "photo",
+    "curved_flat",
+    "curved_curl_top",
+    "curved_corner_curl"
+   ],
+   "pages": 1
+  },
+  {
+   "name": "cv_two_column.pdf",
+   "source": "fixture:cv_two_column.pdf",
+   "group": "履歷",
+   "variants": [
+    "screenshot",
+    "scan",
+    "photo",
+    "curved_bend",
+    "curved_crease"
+   ],
+   "pages": 1
+  },
+  {
+   "name": "poster.pdf",
+   "source": "fixture:poster.pdf",
+   "group": "海報",
+   "variants": [
+    "screenshot",
+    "photo",
+    "curved_bend"
+   ],
+   "pages": 1
+  },
+  {
+   "name": "table_synth.pdf",
+   "source": "synth:table",
+   "group": "表格",
+   "variants": [
+    "scan",
+    "photo",
+    "curved_curl_crease"
+   ],
+   "pages": 1
+  }
+ ],
+ "exam": {
+  "files": {
+   "slide_basic.pdf": "14e050704ad70091172ad621041887ce3909eafc4a275a231354291b3658b745",
+   "slide_dark.pdf": "64809fa0bef882ec021f9c67d6f4facfdd20880f4d43a11e6e75f472cef456f8",
+   "deck.pdf": "f44800cf80c88f017a93293c7431b372a5675a9db87ccd531f7b9915ea8338ff",
+   "doc_a4.pdf": "1422184277ea992e9d3ca7ad4dcb7131dee4b3ca1b767890275b7fa04e715b0f",
+   "cv_two_column.pdf": "a4f887ff0fa9d23a5ca4a32f4fa9cbedce6aa538c6aa0078308897f301607d54",
+   "poster.pdf": "cb8223d7746d7af69ebe51f8b77b41381e4eac734cf6976ccd59271d21506b48",
+   "table_synth.pdf": "generated:synth:table"
+  },
+  "code": {
+   "synth.py": "8dc044c23fbb5b691534dce27c3f56f282a7b166b7b55edcedf35b2b55025886",
+   "runner.py": "aeca87eeef378862190d765795f2cecfb72cb26d1a840316787fc1f6255e02df",
+   "metrics.py": "630da459546fbeb169ae8a1b4fb87fc1a969555369384c947903920001c67656",
+   "scorecard.py": "3284a1368c8bcfecde5f01834929e01eeb177e2f29e661f20d1447273e512968"
+  },
+  "hash": "c0d2ba16"
+ },
+ "evaluations": [
+  {
+   "key": "slide_basic.pdf|native",
+   "sample": "slide_basic.pdf",
+   "group": "簡報",
+   "variant": "native",
+   "category": "native",
+   "pages": 1,
+   "seconds": 6.58,
+   "metrics": {
+    "rasterized_page": 0.0,
+    "e2e_score": 0.7921673442031427,
+    "e2e_similarity": 0.9982666373252869,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.007896314559152443,
+    "composite": 0.8960836721015714,
+    "fmt_pdf": 0.9983462691307068,
+    "fmt_svg": 0.9477264400941815,
+    "fmt_pptx": 0.9991333186626434,
+    "fmt_docx_flow": 0.7759359302316905,
+    "fmt_xlsx": 0.9701083916118393,
+    "seconds_per_page": 6.58
+   }
+  },
+  {
+   "key": "slide_basic.pdf|screenshot",
+   "sample": "slide_basic.pdf",
+   "group": "簡報",
+   "variant": "screenshot",
+   "category": "screenshot",
+   "pages": 1,
+   "seconds": 9.04,
+   "metrics": {
+    "text_recall": 0.875,
+    "text_precision": 1.0,
+    "text_f1": 0.9333333333333333,
+    "cer": 0.0,
+    "cer_zh": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.00625,
+    "position_error_pt": 1.799169358518393,
+    "baseline_error_pt": 0.10178357642204318,
+    "size_error_pt": 0.2576029581332963,
+    "size_error_pct": 1.408911540419657,
+    "color_delta_e": 3.615536171313059,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.8333333333333334,
+    "font_top3": 0.9166666666666666,
+    "bold_accuracy": 1.0,
+    "italic_accuracy": 1.0,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 1.0,
+    "image_recall": 0.0,
+    "shape_recall": 1.0,
+    "shape_precision": 0.25,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 0.5,
+    "box_count_error": 0.3333333333333333,
+    "e2e_score": 0.767060185577395,
+    "e2e_similarity": 0.9935309886932373,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.013020687749936427,
+    "rasterized_page": 0.0,
+    "composite": 0.869497127874083,
+    "fmt_pdf": 0.9423208293444075,
+    "fmt_svg": 0.9426539451968358,
+    "fmt_pptx": 0.9967654943466187,
+    "fmt_docx_flow": 0.7500610646077849,
+    "fmt_xlsx": 0.9684600380237836,
+    "seconds_per_page": 9.04
+   }
+  },
+  {
+   "key": "slide_basic.pdf|scan",
+   "sample": "slide_basic.pdf",
+   "group": "簡報",
+   "variant": "scan",
+   "category": "scan",
+   "pages": 1,
+   "seconds": 16.82,
+   "metrics": {
+    "text_recall": 0.875,
+    "text_precision": 1.0,
+    "text_f1": 0.9333333333333333,
+    "cer": 0.0,
+    "cer_zh": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.00625,
+    "position_error_pt": 2.036798201607683,
+    "baseline_error_pt": 0.33061187169242867,
+    "size_error_pt": 0.4164638368280344,
+    "size_error_pct": 2.2959612001715826,
+    "color_delta_e": 33.06829864372374,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.4166666666666667,
+    "font_top3": 0.8333333333333334,
+    "bold_accuracy": 0.4166666666666667,
+    "italic_accuracy": 1.0,
+    "reading_order": 1.0,
+    "image_recall": 0.0,
+    "image_precision": 0.0,
+    "shape_recall": 0.0,
+    "shape_precision": 0.0,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 0.5,
+    "box_count_error": 0.3333333333333333,
+    "e2e_score": 0.714888921526762,
+    "e2e_similarity": 0.9896999597549438,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 0.5,
+    "e2e_position_error_pt": 0.8694223604511737,
+    "rasterized_page": 0.0,
+    "composite": 0.7704569446517158,
+    "fmt_pdf": 0.9164823617515545,
+    "fmt_svg": 0.9281480454898551,
+    "fmt_pptx": 0.6990764269616958,
+    "fmt_docx_flow": 0.7841677159744347,
+    "fmt_xlsx": 0.9581323128842485,
+    "seconds_per_page": 16.82
+   }
+  },
+  {
+   "key": "slide_basic.pdf|photo",
+   "sample": "slide_basic.pdf",
+   "group": "簡報",
+   "variant": "photo",
+   "category": "photo",
+   "pages": 1,
+   "seconds": 20.3,
+   "metrics": {
+    "text_recall": 0.875,
+    "text_precision": 1.0,
+    "text_f1": 0.9333333333333333,
+    "cer": 0.012578616352201259,
+    "cer_zh": 0.03773584905660377,
+    "cer_en": 0.0,
+    "page_cer": 0.01875,
+    "position_error_pt": 2.092636819483244,
+    "baseline_error_pt": 0.3457316682111263,
+    "size_error_pt": 0.8582174534992794,
+    "size_error_pct": 4.318146579901342,
+    "color_delta_e": 29.191219247789178,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.4166666666666667,
+    "font_top3": 0.5833333333333334,
+    "bold_accuracy": 0.25,
+    "italic_accuracy": 1.0,
+    "reading_order": 1.0,
+    "image_recall": 1.0,
+    "image_precision": 1.0,
+    "shape_recall": 0.0,
+    "shape_precision": 0.0,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 0.5,
+    "box_count_error": 0.3333333333333333,
+    "e2e_score": 0.6669316631705712,
+    "e2e_similarity": 0.9593937397003174,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 0.5,
+    "e2e_position_error_pt": 0.007919205908727635,
+    "rasterized_page": 0.0,
+    "composite": 0.8074015477540231,
+    "fmt_pdf": 0.8269708673348939,
+    "fmt_svg": 0.8276686542914885,
+    "fmt_pptx": 0.6540495313161845,
+    "fmt_docx_flow": 0.7540235593822152,
+    "fmt_xlsx": 0.8516416369754748,
+    "page_quad_success": 1.0,
+    "page_quad_review": 0.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 1.0,
+    "quad_corner_err_pct": 0.010065368199027511,
+    "quad_flagged": 0.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 360.9601160001148,
+    "seconds_per_page": 20.3
+   },
+   "page_quad_status": [
+    "ok"
+   ],
+   "quad_status": [
+    "ok"
+   ],
+   "quad_confidence": [
+    0.8364515180232949
+   ]
+  },
+  {
+   "key": "slide_basic.pdf|curved_bend",
+   "sample": "slide_basic.pdf",
+   "group": "簡報",
+   "variant": "curved_bend",
+   "category": "curved",
+   "pages": 1,
+   "seconds": 24.72,
+   "metrics": {
+    "text_recall": 0.875,
+    "text_precision": 1.0,
+    "text_f1": 0.9333333333333333,
+    "cer": 0.0,
+    "cer_zh": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.00625,
+    "position_error_pt": 3.1941092452428874,
+    "baseline_error_pt": 0.40741609111762234,
+    "size_error_pt": 1.5615125314644054,
+    "size_error_pct": 6.664382166061823,
+    "color_delta_e": 22.23851200863851,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.3333333333333333,
+    "font_top3": 0.75,
+    "bold_accuracy": 0.3333333333333333,
+    "italic_accuracy": 0.9166666666666666,
+    "reading_order": 1.0,
+    "image_recall": 0.5,
+    "image_precision": 1.0,
+    "shape_recall": 0.0,
+    "shape_precision": 0.0,
+    "paragraph_pair_f1": 0.6,
+    "boxes_per_paragraph": 0.75,
+    "box_count_error": 0.0,
+    "dewarp_pos_p95_px": 22.069215707052752,
+    "page_coverage": 0.87,
+    "background_frac": 0.002668523030514014,
+    "pdf_text_cer": 0.00625,
+    "e2e_score": 0.5880662076273465,
+    "e2e_similarity": 0.9799952507019043,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 0.6666666666666666,
+    "e2e_position_error_pt": 0.013154414942453481,
+    "rasterized_page": 0.0,
+    "composite": 0.7124407865439777,
+    "fmt_pdf": 0.6817417949089872,
+    "fmt_svg": 0.6795176232626305,
+    "fmt_pptx": 0.6500127508454261,
+    "fmt_docx_flow": 1.0,
+    "fmt_xlsx": 0.5737399611380496,
+    "page_quad_success": 0.0,
+    "page_quad_review": 1.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 0.0,
+    "quad_corner_err_pct": 11.497915142689772,
+    "quad_flagged": 1.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 468.0842400000529,
+    "seconds_per_page": 24.72
+   },
+   "page_quad_status": [
+    "curved_edge"
+   ],
+   "quad_status": [
+    "curved_edge"
+   ],
+   "quad_confidence": [
+    0.05000000210240635
+   ]
+  },
+  {
+   "key": "slide_dark.pdf|native",
+   "sample": "slide_dark.pdf",
+   "group": "簡報",
+   "variant": "native",
+   "category": "native",
+   "pages": 1,
+   "seconds": 7.51,
+   "metrics": {
+    "rasterized_page": 0.0,
+    "e2e_score": 0.7385413488050557,
+    "e2e_similarity": 0.9955623149871826,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.012054214321662635,
+    "composite": 0.8692706744025278,
+    "fmt_pdf": 0.9978959858417511,
+    "fmt_svg": 0.8120061383245862,
+    "fmt_pptx": 0.9977811574935913,
+    "fmt_docx_flow": 0.7229285216899938,
+    "fmt_xlsx": 0.8646721608531425,
+    "seconds_per_page": 7.51
+   }
+  },
+  {
+   "key": "slide_dark.pdf|screenshot",
+   "sample": "slide_dark.pdf",
+   "group": "簡報",
+   "variant": "screenshot",
+   "category": "screenshot",
+   "pages": 1,
+   "seconds": 10.86,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0,
+    "cer_zh": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.0,
+    "position_error_pt": 1.0492303024975993,
+    "baseline_error_pt": 0.11450741441945005,
+    "size_error_pt": 0.38608592872484016,
+    "size_error_pct": 1.901681357129941,
+    "color_delta_e": 2.345062978252061,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.5294117647058824,
+    "font_top3": 0.7058823529411765,
+    "bold_accuracy": 0.8823529411764706,
+    "italic_accuracy": 0.8823529411764706,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 1.0,
+    "image_recall": 0.0,
+    "image_precision": 0.0,
+    "shape_recall": 1.0,
+    "shape_precision": 0.625,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 0.5,
+    "box_count_error": 0.0,
+    "e2e_score": 0.848607426559635,
+    "e2e_similarity": 0.9905908107757568,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.019153176842826605,
+    "rasterized_page": 0.0,
+    "composite": 0.8819444162428285,
+    "fmt_pdf": 0.8741220292493199,
+    "fmt_svg": 0.8748157429602443,
+    "fmt_pptx": 0.9671669917142529,
+    "fmt_docx_flow": 0.8438100676025728,
+    "fmt_xlsx": 0.8990034543395794,
+    "seconds_per_page": 10.86
+   }
+  },
+  {
+   "key": "slide_dark.pdf|photo",
+   "sample": "slide_dark.pdf",
+   "group": "簡報",
+   "variant": "photo",
+   "category": "photo",
+   "pages": 1,
+   "seconds": 10.86,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0425531914893617,
+    "cer_zh": 0.025,
+    "cer_en": 0.05555555555555555,
+    "page_cer": 0.0425531914893617,
+    "position_error_pt": 1.4395860867781967,
+    "baseline_error_pt": 0.336841757938698,
+    "size_error_pt": 1.283378397615407,
+    "size_error_pct": 6.011695964681223,
+    "color_delta_e": 39.24704577023206,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.35294117647058826,
+    "font_top3": 0.5294117647058824,
+    "bold_accuracy": 0.47058823529411764,
+    "italic_accuracy": 0.8823529411764706,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 1.0,
+    "image_recall": 0.0,
+    "image_precision": 0.0,
+    "shape_recall": 1.0,
+    "shape_precision": 0.5,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 0.6666666666666666,
+    "box_count_error": 0.3333333333333333,
+    "e2e_score": 0.5857091575706752,
+    "e2e_similarity": 0.9791386127471924,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.017767892111874704,
+    "rasterized_page": 0.0,
+    "composite": 0.7884348762535445,
+    "fmt_pdf": 0.814802373842122,
+    "fmt_svg": 0.8479430191805787,
+    "fmt_pptx": 0.8739646783699334,
+    "fmt_docx_flow": 0.562511706943716,
+    "fmt_xlsx": 0.8732092877301909,
+    "page_quad_success": 1.0,
+    "page_quad_review": 0.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 1.0,
+    "quad_corner_err_pct": 0.014816115823097395,
+    "quad_flagged": 0.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 262.9516079998666,
+    "seconds_per_page": 10.86
+   },
+   "page_quad_status": [
+    "ok"
+   ],
+   "quad_status": [
+    "ok"
+   ],
+   "quad_confidence": [
+    0.8344439679205333
+   ]
+  },
+  {
+   "key": "deck.pdf|native",
+   "sample": "deck.pdf",
+   "group": "簡報",
+   "variant": "native",
+   "category": "native",
+   "pages": 3,
+   "seconds": 14.85,
+   "metrics": {
+    "rasterized_page": 0.0,
+    "e2e_score": 0.5849874928248248,
+    "e2e_similarity": 0.9994238217671713,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.10822761610434396,
+    "composite": 0.7924937464124124,
+    "fmt_pdf": 0.9990851680437723,
+    "fmt_svg": 0.9412897990289139,
+    "fmt_pptx": 0.9997119108835856,
+    "fmt_docx_flow": 0.5503184164055734,
+    "fmt_xlsx": 0.9946406086285909,
+    "seconds_per_page": 4.95
+   }
+  },
+  {
+   "key": "deck.pdf|screenshot",
+   "sample": "deck.pdf",
+   "group": "簡報",
+   "variant": "screenshot",
+   "category": "screenshot",
+   "pages": 2,
+   "seconds": 15.48,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0,
+    "cer_zh": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.0,
+    "position_error_pt": 2.554761886381037,
+    "baseline_error_pt": 0.1703046341728503,
+    "size_error_pt": 0.2918440405732933,
+    "size_error_pct": 1.9599101789499647,
+    "color_delta_e": 4.356374324233067,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.5714285714285714,
+    "font_top3": 0.8571428571428571,
+    "bold_accuracy": 0.5714285714285714,
+    "italic_accuracy": 1.0,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 1.0,
+    "image_recall": 0.0,
+    "shape_recall": 1.0,
+    "shape_precision": 0.3333333333333333,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 1.0,
+    "box_count_error": 0.0,
+    "e2e_score": 0.5182211864476693,
+    "e2e_similarity": 0.9976764619350433,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.0789075913306557,
+    "rasterized_page": 0.0,
+    "composite": 0.8214870193151259,
+    "fmt_pdf": 0.9109241831249109,
+    "fmt_svg": 0.9133199903973339,
+    "fmt_pptx": 0.96223701768676,
+    "fmt_docx_flow": 0.4814498786337891,
+    "fmt_xlsx": 0.9778837140201655,
+    "seconds_per_page": 7.74
+   }
+  },
+  {
+   "key": "deck.pdf|photo",
+   "sample": "deck.pdf",
+   "group": "簡報",
+   "variant": "photo",
+   "category": "photo",
+   "pages": 2,
+   "seconds": 25.26,
+   "metrics": {
+    "text_recall": 0.875,
+    "text_precision": 1.0,
+    "text_f1": 0.9333333333333333,
+    "cer": 0.0,
+    "cer_zh": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.008064516129032258,
+    "position_error_pt": 2.556054839175102,
+    "baseline_error_pt": 0.17833687618709984,
+    "size_error_pt": 0.8328148351722076,
+    "size_error_pct": 4.578898190206094,
+    "color_delta_e": 20.47417167633122,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.5384615384615384,
+    "font_top3": 0.6923076923076923,
+    "bold_accuracy": 0.46153846153846156,
+    "italic_accuracy": 0.9230769230769231,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 1.0,
+    "image_recall": 0.5,
+    "image_precision": 0.4,
+    "shape_recall": 0.5,
+    "shape_precision": 0.1,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 0.875,
+    "box_count_error": 0.125,
+    "e2e_score": 0.4347769899692857,
+    "e2e_similarity": 0.9749430119991302,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.3227812210462544,
+    "rasterized_page": 0.0,
+    "composite": 0.78142431023636,
+    "fmt_pdf": 0.6637102491389453,
+    "fmt_svg": 0.6543675347746872,
+    "fmt_pptx": 0.5962435328752331,
+    "fmt_docx_flow": 0.4929126754042795,
+    "fmt_xlsx": 0.6822420057289259,
+    "page_quad_success": 1.0,
+    "page_quad_review": 0.5,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 1.0,
+    "quad_corner_err_pct": 0.07295222192721741,
+    "quad_flagged": 0.5,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 389.8880184998461,
+    "seconds_per_page": 12.63
+   },
+   "page_quad_status": [
+    "ok",
+    "curved_edge"
+   ],
+   "quad_status": [
+    "ok",
+    "curved_edge"
+   ],
+   "quad_confidence": [
+    0.9722524599601506,
+    0.12614212210698922
+   ]
+  },
+  {
+   "key": "doc_a4.pdf|native",
+   "sample": "doc_a4.pdf",
+   "group": "文件",
+   "variant": "native",
+   "category": "native",
+   "pages": 2,
+   "seconds": 10.05,
+   "metrics": {
+    "rasterized_page": 0.0,
+    "e2e_score": 0.9949568870986651,
+    "e2e_similarity": 0.9965137839317322,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.02188864240439757,
+    "composite": 0.9974784435493326,
+    "fmt_pdf": 0.9988893121480942,
+    "fmt_svg": 0.9960780054870875,
+    "fmt_pptx": 0.9982568919658661,
+    "fmt_docx_flow": 0.998534545302391,
+    "fmt_xlsx": 0.9946975130441265,
+    "seconds_per_page": 5.025
+   }
+  },
+  {
+   "key": "doc_a4.pdf|screenshot",
+   "sample": "doc_a4.pdf",
+   "group": "文件",
+   "variant": "screenshot",
+   "category": "screenshot",
+   "pages": 1,
+   "seconds": 14.72,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0,
+    "cer_zh": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.0,
+    "position_error_pt": 0.8727496356886857,
+    "baseline_error_pt": 0.23543635074194788,
+    "size_error_pt": 0.23473351388889835,
+    "size_error_pct": 2.123973807638183,
+    "color_delta_e": 9.702629751104325,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.6451612903225806,
+    "font_top3": 0.7096774193548387,
+    "bold_accuracy": 0.41935483870967744,
+    "italic_accuracy": 1.0,
+    "reading_order": 1.0,
+    "paragraph_pair_f1": 0.8,
+    "boxes_per_paragraph": 0.16666666666666666,
+    "box_count_error": 0.5,
+    "e2e_score": 0.35203137307425836,
+    "e2e_similarity": 0.9923428893089294,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.018604439352302174,
+    "rasterized_page": 0.0,
+    "composite": 0.8343588378402472,
+    "fmt_pdf": 0.9711095801048386,
+    "fmt_svg": 0.9726063794004661,
+    "fmt_pptx": 0.9919295468921541,
+    "fmt_docx_flow": 0.297556284017092,
+    "fmt_xlsx": 0.9783340825292278,
+    "table_found": 1.0,
+    "table_shape_exact": 1.0,
+    "seconds_per_page": 14.72
+   }
+  },
+  {
+   "key": "doc_a4.pdf|scan",
+   "sample": "doc_a4.pdf",
+   "group": "文件",
+   "variant": "scan",
+   "category": "scan",
+   "pages": 1,
+   "seconds": 19.76,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0026109660574412533,
+    "cer_zh": 0.005988023952095809,
+    "cer_en": 0.0,
+    "page_cer": 0.0026109660574412533,
+    "position_error_pt": 0.9695884062671923,
+    "baseline_error_pt": 0.22774414517873406,
+    "size_error_pt": 0.5146240773032623,
+    "size_error_pct": 4.65848040259481,
+    "color_delta_e": 29.97011638911093,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.41935483870967744,
+    "font_top3": 0.6774193548387096,
+    "bold_accuracy": 0.4838709677419355,
+    "italic_accuracy": 1.0,
+    "reading_order": 1.0,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 0.1111111111111111,
+    "box_count_error": 0.0,
+    "e2e_score": 0.7658677660550788,
+    "e2e_similarity": 0.9883896112442017,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 0.5,
+    "e2e_position_error_pt": 0.034880713597313616,
+    "rasterized_page": 0.0,
+    "composite": 0.8682918953642789,
+    "fmt_pdf": 0.8956524261667372,
+    "fmt_svg": 0.8864276357311757,
+    "fmt_pptx": 0.7543191825180147,
+    "fmt_docx_flow": 0.8973780910043124,
+    "fmt_xlsx": 0.9152477540230388,
+    "table_found": 1.0,
+    "table_shape_exact": 1.0,
+    "seconds_per_page": 19.76
+   }
+  },
+  {
+   "key": "doc_a4.pdf|photo",
+   "sample": "doc_a4.pdf",
+   "group": "文件",
+   "variant": "photo",
+   "category": "photo",
+   "pages": 1,
+   "seconds": 38.53,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.06788511749347259,
+    "cer_zh": 0.1317365269461078,
+    "cer_en": 0.018518518518518517,
+    "page_cer": 0.06788511749347259,
+    "position_error_pt": 1.6334373035422063,
+    "baseline_error_pt": 0.3723697558839042,
+    "size_error_pt": 1.0207659409117527,
+    "size_error_pct": 8.619736025932202,
+    "color_delta_e": 42.973383591113205,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.22580645161290322,
+    "font_top3": 0.5161290322580645,
+    "bold_accuracy": 0.4838709677419355,
+    "italic_accuracy": 0.967741935483871,
+    "reading_order": 1.0,
+    "image_precision": 0.0,
+    "shape_precision": 0.0,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 0.1111111111111111,
+    "box_count_error": 0.0,
+    "e2e_score": 0.17742254597412474,
+    "e2e_similarity": 0.9852965474128723,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 0.5,
+    "e2e_position_error_pt": 0.01267036792847611,
+    "rasterized_page": 0.0,
+    "composite": 0.7605377959082427,
+    "fmt_pdf": 0.6283037885614855,
+    "fmt_svg": 0.6562808997627168,
+    "fmt_pptx": 0.4996326828730179,
+    "fmt_docx_flow": 0.14285714285714285,
+    "fmt_xlsx": 0.5154813560804461,
+    "table_found": 1.0,
+    "table_shape_exact": 1.0,
+    "page_quad_success": 1.0,
+    "page_quad_review": 1.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 1.0,
+    "quad_corner_err_pct": 0.028255097518213552,
+    "quad_flagged": 1.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 318.41365700006463,
+    "seconds_per_page": 38.53
+   },
+   "page_quad_status": [
+    "low_contrast"
+   ],
+   "quad_status": [
+    "low_contrast"
+   ],
+   "quad_confidence": [
+    0.21091952213005016
+   ]
+  },
+  {
+   "key": "doc_a4.pdf|curved_flat",
+   "sample": "doc_a4.pdf",
+   "group": "文件",
+   "variant": "curved_flat",
+   "category": "curved",
+   "pages": 1,
+   "seconds": 17.92,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0,
+    "cer_zh": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.0,
+    "position_error_pt": 1.348768902294607,
+    "baseline_error_pt": 0.43676191459223723,
+    "size_error_pt": 0.7455170378870046,
+    "size_error_pct": 6.724005733116739,
+    "color_delta_e": 49.06138594844085,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.16129032258064516,
+    "font_top3": 0.5806451612903226,
+    "bold_accuracy": 0.2903225806451613,
+    "italic_accuracy": 1.0,
+    "reading_order": 1.0,
+    "shape_precision": 0.0,
+    "paragraph_pair_f1": 0.8,
+    "boxes_per_paragraph": 0.16666666666666666,
+    "box_count_error": 0.5,
+    "dewarp_pos_p95_px": 0.008801600918521972,
+    "page_coverage": 1.0,
+    "background_frac": 0.0001225865767698897,
+    "pdf_text_cer": 0.0,
+    "e2e_score": 0.3744736553972916,
+    "e2e_similarity": 0.9838703274726868,
+    "e2e_text_match": 0.3333333333333333,
+    "e2e_linebreak_match": 0.3333333333333333,
+    "e2e_position_error_pt": 1.8921800976652072,
+    "rasterized_page": 0.0,
+    "composite": 0.7676144033284148,
+    "fmt_pdf": 0.870385496441017,
+    "fmt_svg": 0.8711461259098846,
+    "fmt_pptx": 0.644689309360904,
+    "fmt_docx_flow": 0.33613327838122853,
+    "fmt_xlsx": 0.8753310326162616,
+    "table_found": 1.0,
+    "table_shape_exact": 1.0,
+    "page_quad_success": 1.0,
+    "page_quad_review": 0.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 1.0,
+    "quad_corner_err_pct": 0.004017305952965279,
+    "quad_flagged": 0.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 301.8793240000832,
+    "seconds_per_page": 17.92
+   },
+   "page_quad_status": [
+    "ok"
+   ],
+   "quad_status": [
+    "ok"
+   ],
+   "quad_confidence": [
+    0.9769334065284643
+   ]
+  },
+  {
+   "key": "doc_a4.pdf|curved_curl_top",
+   "sample": "doc_a4.pdf",
+   "group": "文件",
+   "variant": "curved_curl_top",
+   "category": "curved",
+   "pages": 1,
+   "seconds": 20.74,
+   "metrics": {
+    "text_recall": 0.9545454545454546,
+    "text_precision": 0.9545454545454546,
+    "text_f1": 0.9545454545454546,
+    "cer": 0.0027397260273972603,
+    "cer_zh": 0.006211180124223602,
+    "cer_en": 0.0,
+    "page_cer": 0.09660574412532637,
+    "position_error_pt": 1.5765985027523062,
+    "baseline_error_pt": 0.5302876317895576,
+    "size_error_pt": 0.852265571181693,
+    "size_error_pct": 7.7478688289244815,
+    "color_delta_e": 52.29732498646576,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.13793103448275862,
+    "font_top3": 0.5172413793103449,
+    "bold_accuracy": 0.27586206896551724,
+    "italic_accuracy": 1.0,
+    "reading_order": 1.0,
+    "shape_precision": 0.0,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 0.1111111111111111,
+    "box_count_error": 0.0,
+    "dewarp_pos_p95_px": 8.410491691782557,
+    "page_coverage": 0.9937876506024096,
+    "background_frac": 0.0,
+    "pdf_text_cer": 0.005221932114882507,
+    "e2e_score": 0.7181787206816365,
+    "e2e_similarity": 0.9833959937095642,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 0.5,
+    "e2e_position_error_pt": 0.009714958340415813,
+    "rasterized_page": 0.0,
+    "composite": 0.80202804107431,
+    "fmt_pdf": 0.8477097758360335,
+    "fmt_svg": 0.8442314310757074,
+    "fmt_pptx": 0.7085727980033806,
+    "fmt_docx_flow": 0.7677329867239876,
+    "fmt_xlsx": 0.8549131322905897,
+    "table_found": 1.0,
+    "table_shape_exact": 1.0,
+    "page_quad_success": 0.0,
+    "page_quad_review": 1.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 0.0,
+    "quad_corner_err_pct": 5.643071600836754,
+    "quad_flagged": 1.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 363.60791100014467,
+    "seconds_per_page": 20.74
+   },
+   "page_quad_status": [
+    "low_contrast"
+   ],
+   "quad_status": [
+    "low_contrast"
+   ],
+   "quad_confidence": [
+    0.050175321590595144
+   ]
+  },
+  {
+   "key": "doc_a4.pdf|curved_corner_curl",
+   "sample": "doc_a4.pdf",
+   "group": "文件",
+   "variant": "curved_corner_curl",
+   "category": "curved",
+   "pages": 1,
+   "seconds": 19.87,
+   "metrics": {
+    "text_recall": 0.9545454545454546,
+    "text_precision": 0.9545454545454546,
+    "text_f1": 0.9545454545454546,
+    "cer": 0.0,
+    "cer_zh": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.015665796344647518,
+    "position_error_pt": 1.762959045175177,
+    "baseline_error_pt": 0.43325821135451986,
+    "size_error_pt": 0.6858406908352266,
+    "size_error_pct": 6.188796415175944,
+    "color_delta_e": 33.49628259341703,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.26666666666666666,
+    "font_top3": 0.6333333333333333,
+    "bold_accuracy": 0.43333333333333335,
+    "italic_accuracy": 1.0,
+    "reading_order": 0.9714285714285714,
+    "paragraph_pair_f1": 0.8,
+    "boxes_per_paragraph": 0.16666666666666666,
+    "box_count_error": 0.5,
+    "dewarp_pos_p95_px": 12.892649882548739,
+    "page_coverage": 0.9919051204819277,
+    "background_frac": 0.000942116370214019,
+    "pdf_text_cer": 0.0,
+    "e2e_score": 0.6311532113470317,
+    "e2e_similarity": 0.9853107929229736,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 0.6666666666666666,
+    "e2e_position_error_pt": 0.025253247778724192,
+    "rasterized_page": 0.0,
+    "composite": 0.7906992307738034,
+    "fmt_pdf": 0.8091699901150992,
+    "fmt_svg": 0.838501120657601,
+    "fmt_pptx": 0.7396909843139784,
+    "fmt_docx_flow": 0.6162089616966042,
+    "fmt_xlsx": 0.8246862342211134,
+    "table_found": 1.0,
+    "table_shape_exact": 1.0,
+    "page_quad_success": 0.0,
+    "page_quad_review": 1.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 0.0,
+    "quad_corner_err_pct": 1.879083682003928,
+    "quad_flagged": 1.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 322.8125299999647,
+    "seconds_per_page": 19.87
+   },
+   "page_quad_status": [
+    "low_contrast"
+   ],
+   "quad_status": [
+    "low_contrast"
+   ],
+   "quad_confidence": [
+    0.4230006517073468
+   ]
+  },
+  {
+   "key": "cv_two_column.pdf|native",
+   "sample": "cv_two_column.pdf",
+   "group": "履歷",
+   "variant": "native",
+   "category": "native",
+   "pages": 1,
+   "seconds": 14.07,
+   "metrics": {
+    "rasterized_page": 0.0,
+    "e2e_score": 0.8719708963729095,
+    "e2e_similarity": 0.994759738445282,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 0.9615384615384616,
+    "e2e_position_error_pt": 0.32937580606626404,
+    "composite": 0.9359854481864547,
+    "fmt_pdf": 0.9311250329311683,
+    "fmt_svg": 0.8689284412709858,
+    "fmt_pptx": 0.8957437280051045,
+    "fmt_docx_flow": 0.9297211807708159,
+    "fmt_xlsx": 0.8712465784730401,
+    "seconds_per_page": 14.07
+   }
+  },
+  {
+   "key": "cv_two_column.pdf|screenshot",
+   "sample": "cv_two_column.pdf",
+   "group": "履歷",
+   "variant": "screenshot",
+   "category": "screenshot",
+   "pages": 1,
+   "seconds": 38.97,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0007042253521126761,
+    "cer_en": 0.0007042253521126761,
+    "page_cer": 0.0007042253521126761,
+    "position_error_pt": 1.9570534750704003,
+    "baseline_error_pt": 0.17045762387689736,
+    "size_error_pt": 0.3494369969823936,
+    "size_error_pct": 3.957373913637104,
+    "color_delta_e": 10.617579594235751,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.09615384615384616,
+    "font_top3": 0.4230769230769231,
+    "bold_accuracy": 0.2692307692307692,
+    "italic_accuracy": 1.0,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 0.8974358974358975,
+    "shape_recall": 0.75,
+    "shape_precision": 0.8571428571428571,
+    "paragraph_pair_f1": 0.7777777777777778,
+    "boxes_per_paragraph": 0.5263157894736842,
+    "box_count_error": 0.23076923076923078,
+    "e2e_score": 0.6866652844453186,
+    "e2e_similarity": 0.9847790598869324,
+    "e2e_text_match": 0.85,
+    "e2e_linebreak_match": 0.75,
+    "e2e_position_error_pt": 0.07484114947008184,
+    "rasterized_page": 0.0,
+    "composite": 0.8073743896780826,
+    "fmt_pdf": 0.7713493370670778,
+    "fmt_svg": 0.7735591470030072,
+    "fmt_pptx": 0.7341658959428679,
+    "fmt_docx_flow": 0.6802210309270655,
+    "fmt_xlsx": 0.7640224196079639,
+    "seconds_per_page": 38.97
+   }
+  },
+  {
+   "key": "cv_two_column.pdf|scan",
+   "sample": "cv_two_column.pdf",
+   "group": "履歷",
+   "variant": "scan",
+   "category": "scan",
+   "pages": 1,
+   "seconds": 42.39,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0014084507042253522,
+    "cer_en": 0.0014084507042253522,
+    "page_cer": 0.0014084507042253522,
+    "position_error_pt": 1.8720315581059614,
+    "baseline_error_pt": 0.17856853097461378,
+    "size_error_pt": 0.2931946957466681,
+    "size_error_pct": 3.3141569696188142,
+    "color_delta_e": 25.624628326362842,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.19230769230769232,
+    "font_top3": 0.5576923076923077,
+    "bold_accuracy": 0.2692307692307692,
+    "italic_accuracy": 1.0,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 0.8861236802413273,
+    "shape_recall": 0.75,
+    "shape_precision": 0.8571428571428571,
+    "paragraph_pair_f1": 0.8717948717948718,
+    "boxes_per_paragraph": 0.42105263157894735,
+    "box_count_error": 0.38461538461538464,
+    "e2e_score": 0.6552507820815547,
+    "e2e_similarity": 0.9878055453300476,
+    "e2e_text_match": 0.6875,
+    "e2e_linebreak_match": 0.5625,
+    "e2e_position_error_pt": 0.529337862236542,
+    "rasterized_page": 0.0,
+    "composite": 0.8056689716232386,
+    "fmt_pdf": 0.8822475033176436,
+    "fmt_svg": 0.8673108968282591,
+    "fmt_pptx": 0.6393661529356803,
+    "fmt_docx_flow": 0.8152214853199984,
+    "fmt_xlsx": 0.7869161835705385,
+    "seconds_per_page": 42.39
+   }
+  },
+  {
+   "key": "cv_two_column.pdf|photo",
+   "sample": "cv_two_column.pdf",
+   "group": "履歷",
+   "variant": "photo",
+   "category": "photo",
+   "pages": 1,
+   "seconds": 107.42,
+   "metrics": {
+    "text_recall": 0.09615384615384616,
+    "text_precision": 1.0,
+    "text_f1": 0.17543859649122806,
+    "cer": 0.05,
+    "cer_en": 0.05,
+    "page_cer": 0.9732394366197183,
+    "position_error_pt": 2.0176891433766353,
+    "baseline_error_pt": 0.2907704740115255,
+    "size_error_pt": 0.4511752543642359,
+    "size_error_pct": 5.221106245531421,
+    "color_delta_e": 24.294256368051816,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.0,
+    "font_top3": 0.0,
+    "bold_accuracy": 0.8,
+    "italic_accuracy": 1.0,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 1.0,
+    "image_precision": 0.0,
+    "shape_recall": 0.5,
+    "shape_precision": 0.23529411764705882,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 0.13157894736842105,
+    "box_count_error": 0.8076923076923077,
+    "e2e_score": 0.5566986593982104,
+    "e2e_similarity": 0.9894852638244629,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.43314327148150467,
+    "rasterized_page": 0.0,
+    "composite": 0.5067539750405121,
+    "fmt_pdf": 0.546298179941006,
+    "fmt_svg": 0.5458520938395697,
+    "fmt_pptx": 0.6008245496749879,
+    "fmt_docx_flow": 1.0,
+    "fmt_xlsx": 0.5786139236743221,
+    "page_quad_success": 1.0,
+    "page_quad_review": 0.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 1.0,
+    "quad_corner_err_pct": 0.04066828025241041,
+    "quad_flagged": 0.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 354.0621799998007,
+    "seconds_per_page": 107.42
+   },
+   "page_quad_status": [
+    "ok"
+   ],
+   "quad_status": [
+    "ok"
+   ],
+   "quad_confidence": [
+    0.9437965186865603
+   ]
+  },
+  {
+   "key": "cv_two_column.pdf|curved_bend",
+   "sample": "cv_two_column.pdf",
+   "group": "履歷",
+   "variant": "curved_bend",
+   "category": "curved",
+   "pages": 1,
+   "seconds": 32.85,
+   "metrics": {
+    "text_recall": 0.9038461538461539,
+    "text_precision": 1.0,
+    "text_f1": 0.9494949494949495,
+    "cer": 0.004035512510088781,
+    "cer_en": 0.004035512510088781,
+    "page_cer": 0.13098591549295774,
+    "position_error_pt": 1.92390443315874,
+    "baseline_error_pt": 0.17551271682980654,
+    "size_error_pt": 0.7629518914299925,
+    "size_error_pct": 8.344389746494407,
+    "color_delta_e": 22.468521409916857,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.0,
+    "font_top3": 0.0851063829787234,
+    "bold_accuracy": 0.3191489361702128,
+    "italic_accuracy": 0.9148936170212766,
+    "shape_kind_accuracy": 0.8333333333333334,
+    "reading_order": 0.8917668825161887,
+    "shape_recall": 0.75,
+    "shape_precision": 0.6666666666666666,
+    "paragraph_pair_f1": 0.6875,
+    "boxes_per_paragraph": 0.5526315789473685,
+    "box_count_error": 0.19230769230769232,
+    "dewarp_pos_p95_px": 13.793716367001155,
+    "page_coverage": 0.5766594516594516,
+    "background_frac": 0.004139258065959606,
+    "pdf_text_cer": 0.13098591549295774,
+    "e2e_score": 0.4658505389556715,
+    "e2e_similarity": 0.9763634204864502,
+    "e2e_text_match": 0.8095238095238095,
+    "e2e_linebreak_match": 0.7142857142857143,
+    "e2e_position_error_pt": 0.746351512624884,
+    "rasterized_page": 0.0,
+    "composite": 0.7152959767629552,
+    "fmt_pdf": 0.5689834828578888,
+    "fmt_svg": 0.5852795810916406,
+    "fmt_pptx": 0.5358592134922984,
+    "fmt_docx_flow": 1.0,
+    "fmt_xlsx": 0.44787836239873363,
+    "page_quad_success": 0.0,
+    "page_quad_review": 1.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 0.0,
+    "quad_corner_err_pct": 26.399600360144426,
+    "quad_flagged": 1.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 409.11122600005,
+    "seconds_per_page": 32.85
+   },
+   "page_quad_status": [
+    "curved_edge"
+   ],
+   "quad_status": [
+    "curved_edge"
+   ],
+   "quad_confidence": [
+    0.0500000482851022
+   ]
+  },
+  {
+   "key": "cv_two_column.pdf|curved_crease",
+   "sample": "cv_two_column.pdf",
+   "group": "履歷",
+   "variant": "curved_crease",
+   "category": "curved",
+   "pages": 1,
+   "seconds": 32.99,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.006338028169014085,
+    "cer_en": 0.006338028169014085,
+    "page_cer": 0.006338028169014085,
+    "position_error_pt": 1.7816495209234107,
+    "baseline_error_pt": 0.16874403380562458,
+    "size_error_pt": 0.8050288730960132,
+    "size_error_pct": 9.134228665808433,
+    "color_delta_e": 28.769363124200904,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.019230769230769232,
+    "font_top3": 0.11538461538461539,
+    "bold_accuracy": 0.3076923076923077,
+    "italic_accuracy": 0.9807692307692307,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 0.9638009049773756,
+    "shape_recall": 0.625,
+    "shape_precision": 0.625,
+    "paragraph_pair_f1": 0.5333333333333333,
+    "boxes_per_paragraph": 0.6052631578947368,
+    "box_count_error": 0.11538461538461539,
+    "dewarp_pos_p95_px": 2.80679476294168,
+    "page_coverage": 0.9841269841269841,
+    "background_frac": 0.0016647158278059182,
+    "pdf_text_cer": 0.006338028169014085,
+    "e2e_score": 0.49248591687940896,
+    "e2e_similarity": 0.985139787197113,
+    "e2e_text_match": 0.8260869565217391,
+    "e2e_linebreak_match": 0.8260869565217391,
+    "e2e_position_error_pt": 0.13192400587756434,
+    "rasterized_page": 0.0,
+    "composite": 0.7243027962666658,
+    "fmt_pdf": 0.8580688417917853,
+    "fmt_svg": 0.8582283910728858,
+    "fmt_pptx": 0.8030875545235401,
+    "fmt_docx_flow": 0.467519645195381,
+    "fmt_xlsx": 0.5990073775947125,
+    "page_quad_success": 1.0,
+    "page_quad_review": 1.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 1.0,
+    "quad_corner_err_pct": 0.862382332918323,
+    "quad_flagged": 1.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 404.37561200019445,
+    "seconds_per_page": 32.99
+   },
+   "page_quad_status": [
+    "curved_edge"
+   ],
+   "quad_status": [
+    "curved_edge"
+   ],
+   "quad_confidence": [
+    0.050143057694950526
+   ]
+  },
+  {
+   "key": "poster.pdf|native",
+   "sample": "poster.pdf",
+   "group": "海報",
+   "variant": "native",
+   "category": "native",
+   "pages": 1,
+   "seconds": 11.02,
+   "metrics": {
+    "rasterized_page": 0.0,
+    "e2e_score": 0.6860998126667971,
+    "e2e_similarity": 0.9963482022285461,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.01943224641290932,
+    "composite": 0.8430499063333985,
+    "fmt_pdf": 0.9990624189376831,
+    "fmt_svg": 0.9919967670393978,
+    "fmt_pptx": 0.9981741011142731,
+    "fmt_docx_flow": 0.6590747745161444,
+    "fmt_xlsx": 0.9983177185058594,
+    "seconds_per_page": 11.02
+   }
+  },
+  {
+   "key": "poster.pdf|screenshot",
+   "sample": "poster.pdf",
+   "group": "海報",
+   "variant": "screenshot",
+   "category": "screenshot",
+   "pages": 1,
+   "seconds": 21.15,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.0,
+    "position_error_pt": 4.179903555818084,
+    "baseline_error_pt": 0.2179050262592644,
+    "size_error_pt": 0.2031337592326925,
+    "size_error_pct": 0.7645503099374601,
+    "color_delta_e": 4.688932236868608,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.875,
+    "font_top3": 1.0,
+    "bold_accuracy": 1.0,
+    "italic_accuracy": 1.0,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 1.0,
+    "image_recall": 1.0,
+    "image_precision": 1.0,
+    "shape_recall": 1.0,
+    "shape_precision": 0.6,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 1.0,
+    "box_count_error": 0.0,
+    "e2e_score": 0.6836719771565257,
+    "e2e_similarity": 0.9883536696434021,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.01960950725860387,
+    "rasterized_page": 0.0,
+    "composite": 0.9067220044819022,
+    "fmt_pdf": 0.9555440048040345,
+    "fmt_svg": 0.9939040839672089,
+    "fmt_pptx": 0.994176834821701,
+    "fmt_docx_flow": 0.6582170378954547,
+    "fmt_xlsx": 0.9619901910424232,
+    "seconds_per_page": 21.15
+   }
+  },
+  {
+   "key": "poster.pdf|photo",
+   "sample": "poster.pdf",
+   "group": "海報",
+   "variant": "photo",
+   "category": "photo",
+   "pages": 1,
+   "seconds": 25.45,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.005813953488372093,
+    "cer_en": 0.005813953488372093,
+    "page_cer": 0.005813953488372093,
+    "position_error_pt": 5.030028495241337,
+    "baseline_error_pt": 0.2989244590839687,
+    "size_error_pt": 0.6604918962224413,
+    "size_error_pct": 2.7387570676752224,
+    "color_delta_e": 22.020968103633592,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.625,
+    "font_top3": 0.875,
+    "bold_accuracy": 0.5,
+    "italic_accuracy": 1.0,
+    "shape_kind_accuracy": 1.0,
+    "reading_order": 0.9285714285714286,
+    "image_recall": 0.0,
+    "image_precision": 0.0,
+    "shape_recall": 0.6666666666666666,
+    "shape_precision": 0.18181818181818182,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 1.0,
+    "box_count_error": 0.0,
+    "e2e_score": 0.09725179827242252,
+    "e2e_similarity": 0.9683085680007935,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.01716526160331293,
+    "rasterized_page": 0.0,
+    "composite": 0.7158066614062936,
+    "fmt_pdf": 0.8559744654648674,
+    "fmt_svg": 0.9263589888380966,
+    "fmt_pptx": 0.9254091880167671,
+    "fmt_docx_flow": 0.027536440552824712,
+    "fmt_xlsx": 0.8881710058714575,
+    "page_quad_success": 1.0,
+    "page_quad_review": 0.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 1.0,
+    "quad_corner_err_pct": 0.016181398489386715,
+    "quad_flagged": 0.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 359.7047969999494,
+    "seconds_per_page": 25.45
+   },
+   "page_quad_status": [
+    "ok"
+   ],
+   "quad_status": [
+    "ok"
+   ],
+   "quad_confidence": [
+    0.9327470554711843
+   ]
+  },
+  {
+   "key": "poster.pdf|curved_bend",
+   "sample": "poster.pdf",
+   "group": "海報",
+   "variant": "curved_bend",
+   "category": "curved",
+   "pages": 1,
+   "seconds": 27.29,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.005813953488372093,
+    "cer_en": 0.005813953488372093,
+    "page_cer": 0.005813953488372093,
+    "position_error_pt": 7.542229553992419,
+    "baseline_error_pt": 1.5708821535866486,
+    "size_error_pt": 1.554463836258051,
+    "size_error_pct": 5.890445302347409,
+    "color_delta_e": 20.603247437221448,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.0,
+    "font_top3": 0.125,
+    "bold_accuracy": 0.5,
+    "italic_accuracy": 0.75,
+    "reading_order": 0.9285714285714286,
+    "image_recall": 1.0,
+    "image_precision": 0.3333333333333333,
+    "shape_recall": 0.0,
+    "shape_precision": 0.0,
+    "paragraph_pair_f1": 1.0,
+    "boxes_per_paragraph": 1.0,
+    "box_count_error": 0.0,
+    "dewarp_pos_p95_px": 27.49712206937346,
+    "page_coverage": 0.9910909090909091,
+    "background_frac": 0.019169329073482455,
+    "pdf_text_cer": 0.005813953488372093,
+    "e2e_score": 0.7838764097040039,
+    "e2e_similarity": 0.9768825769424438,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 0.8571428571428571,
+    "e2e_position_error_pt": 0.023174593868457598,
+    "rasterized_page": 0.0,
+    "composite": 0.78530319606167,
+    "fmt_pdf": 0.7906639483517806,
+    "fmt_svg": 0.8426983960204362,
+    "fmt_pptx": 0.7774441408973395,
+    "fmt_docx_flow": 1.0,
+    "fmt_xlsx": 0.7980276595503609,
+    "page_quad_success": 0.0,
+    "page_quad_review": 1.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 0.0,
+    "quad_corner_err_pct": 17.438106578965296,
+    "quad_flagged": 1.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 347.5068480001937,
+    "seconds_per_page": 27.29
+   },
+   "page_quad_status": [
+    "not_found"
+   ],
+   "quad_status": [
+    "not_found"
+   ],
+   "quad_confidence": [
+    0.15
+   ]
+  },
+  {
+   "key": "table_synth.pdf|native",
+   "sample": "table_synth.pdf",
+   "group": "表格",
+   "variant": "native",
+   "category": "native",
+   "pages": 1,
+   "seconds": 7.31,
+   "metrics": {
+    "rasterized_page": 0.0,
+    "e2e_score": 0.7367189861660288,
+    "e2e_similarity": 0.9691844582557678,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.0187385994999922,
+    "composite": 0.8683594930830144,
+    "fmt_pdf": 0.9945789011670094,
+    "fmt_svg": 0.9952101556693806,
+    "fmt_pptx": 0.8211946335665923,
+    "fmt_docx_flow": 0.7181566424678468,
+    "fmt_xlsx": 0.9897600643775042,
+    "table_found": 1.0,
+    "table_shape_exact": 1.0,
+    "seconds_per_page": 7.31
+   }
+  },
+  {
+   "key": "table_synth.pdf|scan",
+   "sample": "table_synth.pdf",
+   "group": "表格",
+   "variant": "scan",
+   "category": "scan",
+   "pages": 1,
+   "seconds": 39.56,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.0,
+    "position_error_pt": 0.7492201872520192,
+    "baseline_error_pt": 0.18436577053805966,
+    "size_error_pt": 0.427308970414379,
+    "size_error_pct": 5.203348608083735,
+    "color_delta_e": 42.557132567966946,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.0,
+    "font_top3": 0.0,
+    "bold_accuracy": 0.0392156862745098,
+    "italic_accuracy": 0.9901960784313726,
+    "reading_order": 0.9867986798679867,
+    "shape_precision": 0.0,
+    "paragraph_pair_f1": 0.9142857142857143,
+    "boxes_per_paragraph": 0.04597701149425287,
+    "box_count_error": 0.0,
+    "e2e_score": 0.7500215482415092,
+    "e2e_similarity": 0.9696881175041199,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.013647872390830394,
+    "rasterized_page": 0.0,
+    "composite": 0.8191182106002999,
+    "fmt_pdf": 0.9815980774635507,
+    "fmt_svg": 0.9699880912303924,
+    "fmt_pptx": 0.9565738213394455,
+    "fmt_docx_flow": 0.7310644703204083,
+    "fmt_xlsx": 0.9639517873032881,
+    "table_found": 1.0,
+    "table_shape_exact": 1.0,
+    "seconds_per_page": 39.56
+   }
+  },
+  {
+   "key": "table_synth.pdf|photo",
+   "sample": "table_synth.pdf",
+   "group": "表格",
+   "variant": "photo",
+   "category": "photo",
+   "pages": 1,
+   "seconds": 32.24,
+   "metrics": {
+    "text_recall": 0.8333333333333334,
+    "text_precision": 0.9340659340659341,
+    "text_f1": 0.8808290155440415,
+    "cer": 0.05037037037037037,
+    "cer_en": 0.05037037037037037,
+    "page_cer": 0.3062857142857143,
+    "position_error_pt": 1.6947726077754466,
+    "baseline_error_pt": 0.24439506273912676,
+    "size_error_pt": 0.8203039470704558,
+    "size_error_pct": 9.71633471866262,
+    "color_delta_e": 54.504149169135665,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.0,
+    "font_top3": 0.0,
+    "bold_accuracy": 0.09411764705882353,
+    "italic_accuracy": 0.9176470588235294,
+    "reading_order": 0.9397759103641457,
+    "shape_precision": 0.0,
+    "paragraph_pair_f1": 0.0,
+    "box_count_error": 1.0,
+    "e2e_score": 0.1601608017196695,
+    "e2e_similarity": 0.7766834497451782,
+    "rasterized_page": 0.0,
+    "composite": 0.5525370419676127,
+    "fmt_pdf": 0.14144275268797135,
+    "fmt_svg": 0.19020797829189898,
+    "fmt_pptx": 0.15041670888329783,
+    "fmt_docx_flow": 1.0,
+    "fmt_xlsx": 0.16104877516159594,
+    "table_found": 1.0,
+    "table_shape_exact": 1.0,
+    "page_quad_success": 1.0,
+    "page_quad_review": 0.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 1.0,
+    "quad_corner_err_pct": 0.01780427715852051,
+    "quad_flagged": 0.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 370.88096000002224,
+    "seconds_per_page": 32.24
+   },
+   "page_quad_status": [
+    "ok"
+   ],
+   "quad_status": [
+    "ok"
+   ],
+   "quad_confidence": [
+    0.9741416961376822
+   ]
+  },
+  {
+   "key": "table_synth.pdf|curved_curl_crease",
+   "sample": "table_synth.pdf",
+   "group": "表格",
+   "variant": "curved_curl_crease",
+   "category": "curved",
+   "pages": 1,
+   "seconds": 34.91,
+   "metrics": {
+    "text_recall": 1.0,
+    "text_precision": 1.0,
+    "text_f1": 1.0,
+    "cer": 0.0,
+    "cer_en": 0.0,
+    "page_cer": 0.0,
+    "position_error_pt": 0.8102014454812815,
+    "baseline_error_pt": 0.206241626794922,
+    "size_error_pt": 0.6212777256763782,
+    "size_error_pct": 7.562239790472234,
+    "color_delta_e": 38.871288669155454,
+    "orientation_accuracy": 1.0,
+    "font_top1": 0.0,
+    "font_top3": 0.0,
+    "bold_accuracy": 0.029411764705882353,
+    "italic_accuracy": 0.9901960784313726,
+    "reading_order": 0.986410405746457,
+    "image_precision": 0.0,
+    "shape_precision": 0.0,
+    "paragraph_pair_f1": 0.5925925925925926,
+    "boxes_per_paragraph": 0.04597701149425287,
+    "box_count_error": 0.0,
+    "dewarp_pos_p95_px": 5.733018658860913,
+    "page_coverage": 0.9929653679653679,
+    "background_frac": 0.004534766543500157,
+    "pdf_text_cer": 0.0,
+    "e2e_score": 0.30439960338477423,
+    "e2e_similarity": 0.9751174449920654,
+    "e2e_text_match": 1.0,
+    "e2e_linebreak_match": 1.0,
+    "e2e_position_error_pt": 0.07047006994771676,
+    "rasterized_page": 0.0,
+    "composite": 0.7208793177314272,
+    "fmt_pdf": 0.9090247481451402,
+    "fmt_svg": 0.9165984800285186,
+    "fmt_pptx": 0.8906536913196919,
+    "fmt_docx_flow": 0.25186264591136215,
+    "fmt_xlsx": 0.9180215378227011,
+    "table_found": 1.0,
+    "table_shape_exact": 1.0,
+    "page_quad_success": 0.0,
+    "page_quad_review": 1.0,
+    "page_quad_silent_wrong": 0.0,
+    "quad_success": 0.0,
+    "quad_corner_err_pct": 15.810497468317763,
+    "quad_flagged": 1.0,
+    "quad_confident_wrong": 0.0,
+    "quad_ms": 341.80943000001207,
+    "seconds_per_page": 34.91
+   },
+   "page_quad_status": [
+    "not_found"
+   ],
+   "quad_status": [
+    "not_found"
+   ],
+   "quad_confidence": [
+    0.15
+   ]
+  }
+ ],
+ "summary": {
+  "overall": {
+   "background_frac": {
+    "mean": 0.004155161936030757,
+    "n": 8
+   },
+   "baseline_error_pt": {
+    "mean": 0.3171263751281071,
+    "n": 25
+   },
+   "bold_accuracy": {
+    "mean": 0.4360228338775382,
+    "n": 25
+   },
+   "box_count_error": {
+    "mean": 0.22756410256410256,
+    "n": 25
+   },
+   "boxes_per_paragraph": {
+    "mean": 0.4772415053438193,
+    "n": 24
+   },
+   "cer": {
+    "mean": 0.010114084460097181,
+    "n": 25
+   },
+   "cer_en": {
+    "mean": 0.00794234272626518,
+    "n": 25
+   },
+   "cer_zh": {
+    "mean": 0.014762255719930785,
+    "n": 14
+   },
+   "color_delta_e": {
+    "mean": 26.682296443476595,
+    "n": 25
+   },
+   "composite": {
+    "mean": 0.7974719112140727,
+    "n": 32
+   },
+   "dewarp_pos_p95_px": {
+    "mean": 11.651476342559972,
+    "n": 8
+   },
+   "e2e_linebreak_match": {
+    "mean": 0.8334909889082399,
+    "n": 31
+   },
+   "e2e_position_error_pt": {
+    "mean": 0.19073254584434074,
+    "n": 31
+   },
+   "e2e_score": {
+    "mean": 0.5995364093548516,
+    "n": 32
+   },
+   "e2e_similarity": {
+    "mean": 0.9785075268397729,
+    "n": 32
+   },
+   "e2e_text_match": {
+    "mean": 0.9518207773993188,
+    "n": 31
+   },
+   "fmt_docx_flow": {
+    "mean": 0.6785348806480035,
+    "n": 32
+   },
+   "fmt_pdf": {
+    "mean": 0.8385495055004151,
+    "n": 32
+   },
+   "fmt_pptx": {
+    "mean": 0.7955101381755258,
+    "n": 32
+   },
+   "fmt_svg": {
+    "mean": 0.8362765632255517,
+    "n": 32
+   },
+   "fmt_xlsx": {
+    "mean": 0.8218561956779156,
+    "n": 32
+   },
+   "font_top1": {
+    "mean": 0.3062458385253648,
+    "n": 25
+   },
+   "font_top3": {
+    "mean": 0.5073513563979649,
+    "n": 25
+   },
+   "image_precision": {
+    "mean": 0.3111111111111111,
+    "n": 12
+   },
+   "image_recall": {
+    "mean": 0.36363636363636365,
+    "n": 11
+   },
+   "italic_accuracy": {
+    "mean": 0.9646357388422874,
+    "n": 25
+   },
+   "orientation_accuracy": {
+    "mean": 1.0,
+    "n": 25
+   },
+   "page_cer": {
+    "mean": 0.06805900036959073,
+    "n": 25
+   },
+   "page_coverage": {
+    "mean": 0.9250669354908813,
+    "n": 8
+   },
+   "page_quad_review": {
+    "mean": 0.5666666666666667,
+    "n": 15
+   },
+   "page_quad_silent_wrong": {
+    "mean": 0.0,
+    "n": 15
+   },
+   "page_quad_success": {
+    "mean": 0.6,
+    "n": 15
+   },
+   "paragraph_pair_f1": {
+    "mean": 0.8550913715913715,
+    "n": 25
+   },
+   "pdf_text_cer": {
+    "mean": 0.019326228658153304,
+    "n": 8
+   },
+   "position_error_pt": {
+    "mean": 2.177805300464002,
+    "n": 25
+   },
+   "quad_confident_wrong": {
+    "mean": 0.0,
+    "n": 15
+   },
+   "quad_corner_err_pct": {
+    "mean": 5.315694482079806,
+    "n": 15
+   },
+   "quad_flagged": {
+    "mean": 0.5666666666666667,
+    "n": 15
+   },
+   "quad_ms": {
+    "mean": 358.403230500024,
+    "n": 15
+   },
+   "quad_success": {
+    "mean": 0.6,
+    "n": 15
+   },
+   "rasterized_page": {
+    "mean": 0.0,
+    "n": 32
+   },
+   "reading_order": {
+    "mean": 0.9752273515888323,
+    "n": 25
+   },
+   "seconds_per_page": {
+    "mean": 23.006093749999998,
+    "n": 32
+   },
+   "shape_kind_accuracy": {
+    "mean": 0.9861111111111112,
+    "n": 12
+   },
+   "shape_precision": {
+    "mean": 0.2650635460795888,
+    "n": 22
+   },
+   "shape_recall": {
+    "mean": 0.5963541666666666,
+    "n": 16
+   },
+   "size_error_pct": {
+    "mean": 5.081975189166914,
+    "n": 25
+   },
+   "size_error_pt": {
+    "mean": 0.6756173864204921,
+    "n": 25
+   },
+   "table_found": {
+    "mean": 1.0,
+    "n": 10
+   },
+   "table_shape_exact": {
+    "mean": 1.0,
+    "n": 10
+   },
+   "text_f1": {
+    "mean": 0.9432608054915118,
+    "n": 25
+   },
+   "text_precision": {
+    "mean": 0.9937262737262738,
+    "n": 25
+   },
+   "text_recall": {
+    "mean": 0.9246969696969697,
+    "n": 25
+   }
+  },
+  "images": {
+   "background_frac": {
+    "mean": 0.004155161936030757,
+    "n": 8
+   },
+   "baseline_error_pt": {
+    "mean": 0.3171263751281071,
+    "n": 25
+   },
+   "bold_accuracy": {
+    "mean": 0.4360228338775382,
+    "n": 25
+   },
+   "box_count_error": {
+    "mean": 0.22756410256410256,
+    "n": 25
+   },
+   "boxes_per_paragraph": {
+    "mean": 0.4772415053438193,
+    "n": 24
+   },
+   "cer": {
+    "mean": 0.010114084460097181,
+    "n": 25
+   },
+   "cer_en": {
+    "mean": 0.00794234272626518,
+    "n": 25
+   },
+   "cer_zh": {
+    "mean": 0.014762255719930785,
+    "n": 14
+   },
+   "color_delta_e": {
+    "mean": 26.682296443476595,
+    "n": 25
+   },
+   "composite": {
+    "mean": 0.7726551909912645,
+    "n": 25
+   },
+   "dewarp_pos_p95_px": {
+    "mean": 11.651476342559972,
+    "n": 8
+   },
+   "e2e_linebreak_match": {
+    "mean": 0.7865284247757073,
+    "n": 24
+   },
+   "e2e_position_error_pt": {
+    "mean": 0.22479564507524333,
+    "n": 24
+   },
+   "e2e_score": {
+    "mean": 0.5511888932487132,
+    "n": 25
+   },
+   "e2e_similarity": {
+    "mean": 0.9744872760772705,
+    "n": 25
+   },
+   "e2e_text_match": {
+    "mean": 0.9377685041407867,
+    "n": 24
+   },
+   "fmt_docx_flow": {
+    "mean": 0.6543378467740663,
+    "n": 25
+   },
+   "fmt_pdf": {
+    "mean": 0.7965840435125239,
+    "n": 25
+   },
+   "fmt_pptx": {
+    "mean": 0.7498531471970068,
+    "n": 25
+   },
+   "fmt_svg": {
+    "mean": 0.8083045710521247,
+    "n": 25
+   },
+   "fmt_xlsx": {
+    "mean": 0.7846382090479677,
+    "n": 25
+   },
+   "font_top1": {
+    "mean": 0.3062458385253648,
+    "n": 25
+   },
+   "font_top3": {
+    "mean": 0.5073513563979649,
+    "n": 25
+   },
+   "image_precision": {
+    "mean": 0.3111111111111111,
+    "n": 12
+   },
+   "image_recall": {
+    "mean": 0.36363636363636365,
+    "n": 11
+   },
+   "italic_accuracy": {
+    "mean": 0.9646357388422874,
+    "n": 25
+   },
+   "orientation_accuracy": {
+    "mean": 1.0,
+    "n": 25
+   },
+   "page_cer": {
+    "mean": 0.06805900036959073,
+    "n": 25
+   },
+   "page_coverage": {
+    "mean": 0.9250669354908813,
+    "n": 8
+   },
+   "page_quad_review": {
+    "mean": 0.5666666666666667,
+    "n": 15
+   },
+   "page_quad_silent_wrong": {
+    "mean": 0.0,
+    "n": 15
+   },
+   "page_quad_success": {
+    "mean": 0.6,
+    "n": 15
+   },
+   "paragraph_pair_f1": {
+    "mean": 0.8550913715913715,
+    "n": 25
+   },
+   "pdf_text_cer": {
+    "mean": 0.019326228658153304,
+    "n": 8
+   },
+   "position_error_pt": {
+    "mean": 2.177805300464002,
+    "n": 25
+   },
+   "quad_confident_wrong": {
+    "mean": 0.0,
+    "n": 15
+   },
+   "quad_corner_err_pct": {
+    "mean": 5.315694482079806,
+    "n": 15
+   },
+   "quad_flagged": {
+    "mean": 0.5666666666666667,
+    "n": 15
+   },
+   "quad_ms": {
+    "mean": 358.403230500024,
+    "n": 15
+   },
+   "quad_success": {
+    "mean": 0.6,
+    "n": 15
+   },
+   "rasterized_page": {
+    "mean": 0.0,
+    "n": 25
+   },
+   "reading_order": {
+    "mean": 0.9752273515888323,
+    "n": 25
+   },
+   "seconds_per_page": {
+    "mean": 27.1892,
+    "n": 25
+   },
+   "shape_kind_accuracy": {
+    "mean": 0.9861111111111112,
+    "n": 12
+   },
+   "shape_precision": {
+    "mean": 0.2650635460795888,
+    "n": 22
+   },
+   "shape_recall": {
+    "mean": 0.5963541666666666,
+    "n": 16
+   },
+   "size_error_pct": {
+    "mean": 5.081975189166914,
+    "n": 25
+   },
+   "size_error_pt": {
+    "mean": 0.6756173864204921,
+    "n": 25
+   },
+   "table_found": {
+    "mean": 1.0,
+    "n": 9
+   },
+   "table_shape_exact": {
+    "mean": 1.0,
+    "n": 9
+   },
+   "text_f1": {
+    "mean": 0.9432608054915118,
+    "n": 25
+   },
+   "text_precision": {
+    "mean": 0.9937262737262738,
+    "n": 25
+   },
+   "text_recall": {
+    "mean": 0.9246969696969697,
+    "n": 25
+   }
+  },
+  "by_type": {
+   "native": {
+    "composite": {
+     "mean": 0.8861030548669587,
+     "n": 7
+    },
+    "e2e_linebreak_match": {
+     "mean": 0.9945054945054945,
+     "n": 7
+    },
+    "e2e_position_error_pt": {
+     "mean": 0.07394477705267459,
+     "n": 7
+    },
+    "e2e_score": {
+     "mean": 0.7722061097339177,
+     "n": 7
+    },
+    "e2e_similarity": {
+     "mean": 0.9928655652772813,
+     "n": 7
+    },
+    "e2e_text_match": {
+     "mean": 1.0,
+     "n": 7
+    },
+    "fmt_docx_flow": {
+     "mean": 0.7649528587692079,
+     "n": 7
+    },
+    "fmt_pdf": {
+     "mean": 0.9884261554571693,
+     "n": 7
+    },
+    "fmt_pptx": {
+     "mean": 0.9585708202416651,
+     "n": 7
+    },
+    "fmt_svg": {
+     "mean": 0.9361765352735046,
+     "n": 7
+    },
+    "fmt_xlsx": {
+     "mean": 0.9547775764991575,
+     "n": 7
+    },
+    "rasterized_page": {
+     "mean": 0.0,
+     "n": 7
+    },
+    "seconds_per_page": {
+     "mean": 8.066428571428572,
+     "n": 7
+    },
+    "table_found": {
+     "mean": 1.0,
+     "n": 1
+    },
+    "table_shape_exact": {
+     "mean": 1.0,
+     "n": 1
+    }
+   },
+   "screenshot": {
+    "baseline_error_pt": {
+     "mean": 0.16839910431540886,
+     "n": 6
+    },
+    "bold_accuracy": {
+     "mean": 0.6903945200909147,
+     "n": 6
+    },
+    "box_count_error": {
+     "mean": 0.17735042735042736,
+     "n": 6
+    },
+    "boxes_per_paragraph": {
+     "mean": 0.6154970760233918,
+     "n": 6
+    },
+    "cer": {
+     "mean": 0.00011737089201877935,
+     "n": 6
+    },
+    "cer_en": {
+     "mean": 0.00011737089201877935,
+     "n": 6
+    },
+    "cer_zh": {
+     "mean": 0.0,
+     "n": 4
+    },
+    "color_delta_e": {
+     "mean": 5.887685842667811,
+     "n": 6
+    },
+    "composite": {
+     "mean": 0.8535639659053782,
+     "n": 6
+    },
+    "e2e_linebreak_match": {
+     "mean": 0.9583333333333334,
+     "n": 6
+    },
+    "e2e_position_error_pt": {
+     "mean": 0.037356092000734434,
+     "n": 6
+    },
+    "e2e_score": {
+     "mean": 0.6427095722101337,
+     "n": 6
+    },
+    "e2e_similarity": {
+     "mean": 0.9912123133738836,
+     "n": 6
+    },
+    "e2e_text_match": {
+     "mean": 0.975,
+     "n": 6
+    },
+    "fmt_docx_flow": {
+     "mean": 0.6185525606139598,
+     "n": 6
+    },
+    "fmt_pdf": {
+     "mean": 0.9042283272824315,
+     "n": 6
+    },
+    "fmt_pptx": {
+     "mean": 0.941073630234059,
+     "n": 6
+    },
+    "fmt_svg": {
+     "mean": 0.9118098814875161,
+     "n": 6
+    },
+    "fmt_xlsx": {
+     "mean": 0.9249489832605238,
+     "n": 6
+    },
+    "font_top1": {
+     "mean": 0.5917481343240357,
+     "n": 6
+    },
+    "font_top3": {
+     "mean": 0.7687410365304105,
+     "n": 6
+    },
+    "image_precision": {
+     "mean": 0.5,
+     "n": 2
+    },
+    "image_recall": {
+     "mean": 0.25,
+     "n": 4
+    },
+    "italic_accuracy": {
+     "mean": 0.9803921568627452,
+     "n": 6
+    },
+    "orientation_accuracy": {
+     "mean": 1.0,
+     "n": 6
+    },
+    "page_cer": {
+     "mean": 0.0011590375586854461,
+     "n": 6
+    },
+    "paragraph_pair_f1": {
+     "mean": 0.9296296296296296,
+     "n": 6
+    },
+    "position_error_pt": {
+     "mean": 2.0688113689957,
+     "n": 6
+    },
+    "rasterized_page": {
+     "mean": 0.0,
+     "n": 6
+    },
+    "reading_order": {
+     "mean": 0.982905982905983,
+     "n": 6
+    },
+    "seconds_per_page": {
+     "mean": 17.08,
+     "n": 6
+    },
+    "shape_kind_accuracy": {
+     "mean": 1.0,
+     "n": 5
+    },
+    "shape_precision": {
+     "mean": 0.5330952380952381,
+     "n": 5
+    },
+    "shape_recall": {
+     "mean": 0.95,
+     "n": 5
+    },
+    "size_error_pct": {
+     "mean": 2.019400184618718,
+     "n": 6
+    },
+    "size_error_pt": {
+     "mean": 0.28713953292256905,
+     "n": 6
+    },
+    "table_found": {
+     "mean": 1.0,
+     "n": 1
+    },
+    "table_shape_exact": {
+     "mean": 1.0,
+     "n": 1
+    },
+    "text_f1": {
+     "mean": 0.9888888888888889,
+     "n": 6
+    },
+    "text_precision": {
+     "mean": 1.0,
+     "n": 6
+    },
+    "text_recall": {
+     "mean": 0.9791666666666666,
+     "n": 6
+    }
+   },
+   "scan": {
+    "baseline_error_pt": {
+     "mean": 0.23032257959595906,
+     "n": 4
+    },
+    "bold_accuracy": {
+     "mean": 0.3022460224784703,
+     "n": 4
+    },
+    "box_count_error": {
+     "mean": 0.1794871794871795,
+     "n": 4
+    },
+    "boxes_per_paragraph": {
+     "mean": 0.26953518854607783,
+     "n": 4
+    },
+    "cer": {
+     "mean": 0.0010048541904166513,
+     "n": 4
+    },
+    "cer_en": {
+     "mean": 0.00035211267605633805,
+     "n": 4
+    },
+    "cer_zh": {
+     "mean": 0.0029940119760479044,
+     "n": 2
+    },
+    "color_delta_e": {
+     "mean": 32.805043981791115,
+     "n": 4
+    },
+    "composite": {
+     "mean": 0.8158840055598833,
+     "n": 4
+    },
+    "e2e_linebreak_match": {
+     "mean": 0.640625,
+     "n": 4
+    },
+    "e2e_position_error_pt": {
+     "mean": 0.36182220216896493,
+     "n": 4
+    },
+    "e2e_score": {
+     "mean": 0.7215072544762262,
+     "n": 4
+    },
+    "e2e_similarity": {
+     "mean": 0.9838958084583282,
+     "n": 4
+    },
+    "e2e_text_match": {
+     "mean": 0.921875,
+     "n": 4
+    },
+    "fmt_docx_flow": {
+     "mean": 0.8069579406547884,
+     "n": 4
+    },
+    "fmt_pdf": {
+     "mean": 0.9189950921748715,
+     "n": 4
+    },
+    "fmt_pptx": {
+     "mean": 0.762333895938709,
+     "n": 4
+    },
+    "fmt_svg": {
+     "mean": 0.9129686673199205,
+     "n": 4
+    },
+    "fmt_xlsx": {
+     "mean": 0.9060620094452785,
+     "n": 4
+    },
+    "font_top1": {
+     "mean": 0.25708229942100913,
+     "n": 4
+    },
+    "font_top3": {
+     "mean": 0.5171112489660876,
+     "n": 4
+    },
+    "image_precision": {
+     "mean": 0.0,
+     "n": 1
+    },
+    "image_recall": {
+     "mean": 0.0,
+     "n": 1
+    },
+    "italic_accuracy": {
+     "mean": 0.9975490196078431,
+     "n": 4
+    },
+    "orientation_accuracy": {
+     "mean": 1.0,
+     "n": 4
+    },
+    "page_cer": {
+     "mean": 0.0025673541904166516,
+     "n": 4
+    },
+    "paragraph_pair_f1": {
+     "mean": 0.9465201465201465,
+     "n": 4
+    },
+    "position_error_pt": {
+     "mean": 1.406909588308214,
+     "n": 4
+    },
+    "rasterized_page": {
+     "mean": 0.0,
+     "n": 4
+    },
+    "reading_order": {
+     "mean": 0.9682305900273285,
+     "n": 4
+    },
+    "seconds_per_page": {
+     "mean": 29.6325,
+     "n": 4
+    },
+    "shape_kind_accuracy": {
+     "mean": 1.0,
+     "n": 1
+    },
+    "shape_precision": {
+     "mean": 0.2857142857142857,
+     "n": 3
+    },
+    "shape_recall": {
+     "mean": 0.375,
+     "n": 2
+    },
+    "size_error_pct": {
+     "mean": 3.8679867951172353,
+     "n": 4
+    },
+    "size_error_pt": {
+     "mean": 0.41289789507308594,
+     "n": 4
+    },
+    "table_found": {
+     "mean": 1.0,
+     "n": 2
+    },
+    "table_shape_exact": {
+     "mean": 1.0,
+     "n": 2
+    },
+    "text_f1": {
+     "mean": 0.9833333333333334,
+     "n": 4
+    },
+    "text_precision": {
+     "mean": 1.0,
+     "n": 4
+    },
+    "text_recall": {
+     "mean": 0.96875,
+     "n": 4
+    }
+   },
+   "photo": {
+    "baseline_error_pt": {
+     "mean": 0.2953385791507785,
+     "n": 7
+    },
+    "bold_accuracy": {
+     "mean": 0.43715933023333403,
+     "n": 7
+    },
+    "box_count_error": {
+     "mean": 0.37133699633699635,
+     "n": 7
+    },
+    "boxes_per_paragraph": {
+     "mean": 0.5473927875243665,
+     "n": 6
+    },
+    "cer": {
+     "mean": 0.032743035599111146,
+     "n": 7
+    },
+    "cer_en": {
+     "mean": 0.025751199704688078,
+     "n": 7
+    },
+    "cer_zh": {
+     "mean": 0.04861809400067789,
+     "n": 4
+    },
+    "color_delta_e": {
+     "mean": 33.24359913232668,
+     "n": 7
+    },
+    "composite": {
+     "mean": 0.7018423155095127,
+     "n": 7
+    },
+    "e2e_linebreak_match": {
+     "mean": 0.8333333333333334,
+     "n": 6
+    },
+    "e2e_position_error_pt": {
+     "mean": 0.13524120334669174,
+     "n": 6
+    },
+    "e2e_score": {
+     "mean": 0.38270737372499425,
+     "n": 7
+    },
+    "e2e_similarity": {
+     "mean": 0.9476070276328495,
+     "n": 7
+    },
+    "e2e_text_match": {
+     "mean": 1.0,
+     "n": 6
+    },
+    "fmt_docx_flow": {
+     "mean": 0.5685487893057398,
+     "n": 7
+    },
+    "fmt_pdf": {
+     "mean": 0.6396432395673273,
+     "n": 7
+    },
+    "fmt_pptx": {
+     "mean": 0.6143629817156316,
+     "n": 7
+    },
+    "fmt_svg": {
+     "mean": 0.6640970241398624,
+     "n": 7
+    },
+    "fmt_xlsx": {
+     "mean": 0.6500582844603447,
+     "n": 7
+    },
+    "font_top1": {
+     "mean": 0.30841083331595665,
+     "n": 7
+    },
+    "font_top3": {
+     "mean": 0.45659740322928183,
+     "n": 7
+    },
+    "image_precision": {
+     "mean": 0.2333333333333333,
+     "n": 6
+    },
+    "image_recall": {
+     "mean": 0.375,
+     "n": 4
+    },
+    "italic_accuracy": {
+     "mean": 0.9558312655086849,
+     "n": 7
+    },
+    "orientation_accuracy": {
+     "mean": 1.0,
+     "n": 7
+    },
+    "page_cer": {
+     "mean": 0.2032274185008102,
+     "n": 7
+    },
+    "page_quad_review": {
+     "mean": 0.21428571428571427,
+     "n": 7
+    },
+    "page_quad_silent_wrong": {
+     "mean": 0.0,
+     "n": 7
+    },
+    "page_quad_success": {
+     "mean": 1.0,
+     "n": 7
+    },
+    "paragraph_pair_f1": {
+     "mean": 0.8571428571428571,
+     "n": 7
+    },
+    "position_error_pt": {
+     "mean": 2.3520293279103095,
+     "n": 7
+    },
+    "quad_confident_wrong": {
+     "mean": 0.0,
+     "n": 7
+    },
+    "quad_corner_err_pct": {
+     "mean": 0.028677537052553357,
+     "n": 7
+    },
+    "quad_flagged": {
+     "mean": 0.21428571428571427,
+     "n": 7
+    },
+    "quad_ms": {
+     "mean": 345.26590521423776,
+     "n": 7
+    },
+    "quad_success": {
+     "mean": 1.0,
+     "n": 7
+    },
+    "rasterized_page": {
+     "mean": 0.0,
+     "n": 7
+    },
+    "reading_order": {
+     "mean": 0.9811924769907964,
+     "n": 7
+    },
+    "seconds_per_page": {
+     "mean": 35.347142857142856,
+     "n": 7
+    },
+    "shape_kind_accuracy": {
+     "mean": 1.0,
+     "n": 4
+    },
+    "shape_precision": {
+     "mean": 0.14530175706646295,
+     "n": 7
+    },
+    "shape_recall": {
+     "mean": 0.5333333333333333,
+     "n": 5
+    },
+    "size_error_pct": {
+     "mean": 5.886382113227161,
+     "n": 7
+    },
+    "size_error_pt": {
+     "mean": 0.8467353892651114,
+     "n": 7
+    },
+    "table_found": {
+     "mean": 1.0,
+     "n": 2
+    },
+    "table_shape_exact": {
+     "mean": 1.0,
+     "n": 2
+    },
+    "text_f1": {
+     "mean": 0.8461334683859908,
+     "n": 7
+    },
+    "text_precision": {
+     "mean": 0.9905808477237049,
+     "n": 7
+    },
+    "text_recall": {
+     "mean": 0.8113553113553114,
+     "n": 7
+    }
+   },
+   "curved": {
+    "background_frac": {
+     "mean": 0.004155161936030757,
+     "n": 8
+    },
+    "baseline_error_pt": {
+     "mean": 0.49113804748386736,
+     "n": 8
+    },
+    "bold_accuracy": {
+     "mean": 0.3111380406057185,
+     "n": 8
+    },
+    "box_count_error": {
+     "mean": 0.16346153846153846,
+     "n": 8
+    },
+    "boxes_per_paragraph": {
+     "mean": 0.4247895240976003,
+     "n": 8
+    },
+    "cer": {
+     "mean": 0.002365902524359027,
+     "n": 8
+    },
+    "cer_en": {
+     "mean": 0.0020234367709343697,
+     "n": 8
+    },
+    "cer_zh": {
+     "mean": 0.0015527950310559005,
+     "n": 4
+    },
+    "color_delta_e": {
+     "mean": 33.4757407721821,
+     "n": 8
+    },
+    "composite": {
+     "mean": 0.752320468567903,
+     "n": 8
+    },
+    "dewarp_pos_p95_px": {
+     "mean": 11.651476342559972,
+     "n": 8
+    },
+    "e2e_linebreak_match": {
+     "mean": 0.6955227743271222,
+     "n": 8
+    },
+    "e2e_position_error_pt": {
+     "mean": 0.36402786263067793,
+     "n": 8
+    },
+    "e2e_score": {
+     "mean": 0.5448105329971455,
+     "n": 8
+    },
+    "e2e_similarity": {
+     "mean": 0.9807594493031502,
+     "n": 8
+    },
+    "e2e_text_match": {
+     "mean": 0.8711180124223602,
+     "n": 8
+    },
+    "fmt_docx_flow": {
+     "mean": 0.6799321897385704,
+     "n": 8
+    },
+    "fmt_pdf": {
+     "mean": 0.7919685098059664,
+     "n": 8
+    },
+    "fmt_pptx": {
+     "mean": 0.7187513053445698,
+     "n": 8
+    },
+    "fmt_svg": {
+     "mean": 0.8045251436399131,
+     "n": 8
+    },
+    "fmt_xlsx": {
+     "mean": 0.7364506622040654,
+     "n": 8
+    },
+    "font_top1": {
+     "mean": 0.11480651578677163,
+     "n": 8
+    },
+    "font_top3": {
+     "mean": 0.35083885903716744,
+     "n": 8
+    },
+    "image_precision": {
+     "mean": 0.4444444444444444,
+     "n": 3
+    },
+    "image_recall": {
+     "mean": 0.75,
+     "n": 2
+    },
+    "italic_accuracy": {
+     "mean": 0.9440656991110683,
+     "n": 8
+    },
+    "orientation_accuracy": {
+     "mean": 1.0,
+     "n": 8
+    },
+    "page_cer": {
+     "mean": 0.032707429702539724,
+     "n": 8
+    },
+    "page_coverage": {
+     "mean": 0.9250669354908813,
+     "n": 8
+    },
+    "page_quad_review": {
+     "mean": 0.875,
+     "n": 8
+    },
+    "page_quad_silent_wrong": {
+     "mean": 0.0,
+     "n": 8
+    },
+    "page_quad_success": {
+     "mean": 0.25,
+     "n": 8
+    },
+    "paragraph_pair_f1": {
+     "mean": 0.7516782407407407,
+     "n": 8
+    },
+    "pdf_text_cer": {
+     "mean": 0.019326228658153304,
+     "n": 8
+    },
+    "position_error_pt": {
+     "mean": 2.4925525811276037,
+     "n": 8
+    },
+    "quad_confident_wrong": {
+     "mean": 0.0,
+     "n": 8
+    },
+    "quad_corner_err_pct": {
+     "mean": 9.941834308978653,
+     "n": 8
+    },
+    "quad_flagged": {
+     "mean": 0.875,
+     "n": 8
+    },
+    "quad_ms": {
+     "mean": 369.89839012508696,
+     "n": 8
+    },
+    "quad_success": {
+     "mean": 0.25,
+     "n": 8
+    },
+    "rasterized_page": {
+     "mean": 0.0,
+     "n": 8
+    },
+    "reading_order": {
+     "mean": 0.9677472741550026,
+     "n": 8
+    },
+    "seconds_per_page": {
+     "mean": 26.41125,
+     "n": 8
+    },
+    "shape_kind_accuracy": {
+     "mean": 0.9166666666666667,
+     "n": 2
+    },
+    "shape_precision": {
+     "mean": 0.1845238095238095,
+     "n": 7
+    },
+    "shape_recall": {
+     "mean": 0.34375,
+     "n": 4
+    },
+    "size_error_pct": {
+     "mean": 7.282044581050183,
+     "n": 8
+    },
+    "size_error_pt": {
+     "mean": 0.9486072697285955,
+     "n": 8
+    },
+    "table_found": {
+     "mean": 1.0,
+     "n": 4
+    },
+    "table_shape_exact": {
+     "mean": 1.0,
+     "n": 4
+    },
+    "text_f1": {
+     "mean": 0.973989898989899,
+     "n": 8
+    },
+    "text_precision": {
+     "mean": 0.9886363636363636,
+     "n": 8
+    },
+    "text_recall": {
+     "mean": 0.9609921328671329,
+     "n": 8
+    }
+   }
+  }
+ },
+ "headline": {
+  "page_cer": {
+   "mean": 0.06805900036959073,
+   "n": 25,
+   "scope": "images"
+  },
+  "size_error_pt": {
+   "mean": 0.6756173864204921,
+   "n": 25,
+   "scope": "images"
+  },
+  "e2e_score": {
+   "mean": 0.5995364093548516,
+   "n": 32,
+   "scope": "overall"
+  },
+  "fmt_pdf": {
+   "mean": 0.8385495055004151,
+   "n": 32,
+   "scope": "overall"
+  },
+  "fmt_pptx": {
+   "mean": 0.7955101381755258,
+   "n": 32,
+   "scope": "overall"
+  },
+  "fmt_docx_flow": {
+   "mean": 0.6785348806480035,
+   "n": 32,
+   "scope": "overall"
+  },
+  "quad_success": {
+   "mean": 0.6,
+   "n": 15,
+   "scope": "images"
+  },
+  "quad_confident_wrong": {
+   "mean": 0.0,
+   "n": 15,
+   "scope": "images"
+  },
+  "page_quad_success": {
+   "mean": 0.6,
+   "n": 15,
+   "scope": "images"
+  },
+  "page_quad_silent_wrong": {
+   "mean": 0.0,
+   "n": 15,
+   "scope": "images"
+  },
+  "table_shape_exact": {
+   "mean": 1.0,
+   "n": 9,
+   "scope": "images"
+  },
+  "seconds_per_page": {
+   "mean": 23.006093749999998,
+   "n": 32,
+   "scope": "overall"
+  }
+ },
+ "metric_meta": {
+  "background_frac": {
+   "label": "輸出裡不是這張紙的比例",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "baseline_error_pt": {
+   "label": "基線偏移",
+   "unit": "pt",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "bold_accuracy": {
+   "label": "粗體正確率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "box_count_error": {
+   "label": "文字框數相對誤差（與標準答案比）",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "boxes_per_paragraph": {
+   "label": "文字框數 ÷ 段落數（越低越不碎）",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "cer": {
+   "label": "文字錯字率（找到的行）",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "cer_en": {
+   "label": "字元錯誤率（英文與數字標點）",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "cer_zh": {
+   "label": "字元錯誤率（中文）",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "color_delta_e": {
+   "label": "文字顏色差（CIE76 ΔE）",
+   "unit": "ΔE",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "composite": {
+   "label": "綜合分數（評測模組）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0.02"
+  },
+  "dewarp_pos_p95_px": {
+   "label": "攤平位置誤差 p95（頁面像素，150 dpi）",
+   "unit": "px",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "e2e_linebreak_match": {
+   "label": "斷行一致率（⑦）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "e2e_position_error_pt": {
+   "label": "輸出位置誤差（⑦）",
+   "unit": "pt",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "e2e_score": {
+   "label": "還原度總分（⑦）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0.02"
+  },
+  "e2e_similarity": {
+   "label": "整頁相似度（⑦）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "e2e_text_match": {
+   "label": "文字一致率（⑦）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "fmt_docx_flow": {
+   "label": "⑦ Word（可重排） 分數",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0.02"
+  },
+  "fmt_pdf": {
+   "label": "⑦ 可編輯 PDF 分數",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0.02"
+  },
+  "fmt_pptx": {
+   "label": "⑦ PowerPoint 分數",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0.02"
+  },
+  "fmt_svg": {
+   "label": "⑦ SVG 分數",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0.02"
+  },
+  "fmt_xlsx": {
+   "label": "⑦ Excel 分數",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0.02"
+  },
+  "font_top1": {
+   "label": "字型命中率（第一名）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "font_top3": {
+   "label": "字型命中率（前三名）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "image_precision": {
+   "label": "圖片精確率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "image_recall": {
+   "label": "圖片召回率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "italic_accuracy": {
+   "label": "斜體正確率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "orientation_accuracy": {
+   "label": "文字方向正確率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "page_cer": {
+   "label": "文字錯字率（整頁，含漏字多字）",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": "0.01"
+  },
+  "page_coverage": {
+   "label": "頁面覆蓋率（頁面有多少落在輸出裡）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "page_quad_review": {
+   "label": "流程請使用者確認四角的比例",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "page_quad_silent_wrong": {
+   "label": "流程用錯的四角卻沒請使用者確認的比例",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": "0"
+  },
+  "page_quad_success": {
+   "label": "照片四角成功率（整條流程，②最後用的四角）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0"
+  },
+  "paragraph_pair_f1": {
+   "label": "段落分組成對 F1",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "pdf_text_cer": {
+   "label": "文字錯字率（彎曲照片，以 PDF 文字層為答案）",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": "0.02"
+  },
+  "position_error_pt": {
+   "label": "文字行位置誤差（四角平均，與方向無關）",
+   "unit": "pt",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "quad_confident_wrong": {
+   "label": "四角錯了卻沒請使用者確認的比例",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": "0"
+  },
+  "quad_corner_err_pct": {
+   "label": "照片四角最大誤差（佔對角線）",
+   "unit": "%",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "quad_flagged": {
+   "label": "請使用者確認四角的比例",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "quad_success": {
+   "label": "照片四角成功率（誤差 ≤ 對角線 1%）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0"
+  },
+  "rasterized_page": {
+   "label": "整頁變成圖片（文字不可編輯）的比例",
+   "unit": "比例",
+   "higher_is_better": false,
+   "gate": "0"
+  },
+  "reading_order": {
+   "label": "閱讀順序一致率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "seconds_per_page": {
+   "label": "每頁處理時間",
+   "unit": "秒",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "shape_kind_accuracy": {
+   "label": "形狀種類正確率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "shape_precision": {
+   "label": "形狀精確率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "shape_recall": {
+   "label": "形狀召回率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "size_error_pct": {
+   "label": "字級相對誤差",
+   "unit": "%",
+   "higher_is_better": false,
+   "gate": null
+  },
+  "size_error_pt": {
+   "label": "字級誤差",
+   "unit": "pt",
+   "higher_is_better": false,
+   "gate": "0.25"
+  },
+  "table_found": {
+   "label": "表格找到率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0"
+  },
+  "table_shape_exact": {
+   "label": "表格列數欄數完全正確率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0"
+  },
+  "text_f1": {
+   "label": "文字行找到率（F1）",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": "0.02"
+  },
+  "text_precision": {
+   "label": "文字行精確率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  },
+  "text_recall": {
+   "label": "文字行召回率",
+   "unit": "比例",
+   "higher_is_better": true,
+   "gate": null
+  }
+ },
+ "errors": []
+}
