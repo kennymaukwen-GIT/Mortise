@@ -94,6 +94,8 @@ E2E_ONLY=Word npm run e2e                      # 只跑名稱含這段字的測�
 node e2e/final-shots.mjs http://127.0.0.1:8000 <輸出目錄>   # 主要畫面的截圖（含與設計稿並排）
 E2E_BASE=http://127.0.0.1:8000 node e2e/review.mjs          # 照片四角確認、評分、回報、匯出回饋（先 npm run build）
 E2E_BASE=http://127.0.0.1:8000 node e2e/mobile.mjs          # 手機（模擬 iPhone 13）與桌面：拍照 → 四角 → 再加 Word 格式；大照片縮小（先 npm run build）
+E2E_BASE=http://127.0.0.1:8000 node e2e/quick-label.mjs     # 快速檢查：滑 6 題、按 4 題（2 題改字）→ 復原 → 套用 → 下載（先 npm run build）
+E2E_BASE=http://127.0.0.1:8000 node e2e/size-label.mjs      # 合成 A5 照片：尺寸卡片 → 點 A5（③不重跑）→ 快速檢查 10 題 → 套用 → PDF 與 Word 都是 A5（先 npm run build）
 ```
 
 `e2e/mobile.mjs` 另外用 `e2e/make_big_photo.py` 做 1200 萬與 4800 萬像素的合成照片（橫著存、EXIF 方向 6）；
@@ -101,6 +103,9 @@ E2E_BASE=http://127.0.0.1:8000 node e2e/mobile.mjs          # 手機（模擬 iP
 
 `e2e/review.mjs` 用 `e2e/make_photo.py` 把虛構的 `tests/fixtures/doc_a4.pdf` 以 `mortise/eval/synth.py` 拍成手機照片，
 再切掉下緣（紙超出畫面），所以②一定會請使用者確認四角。截圖存在 `MORTISE_SHOTS`（預設 `test-results/review-shots`，桌面與手機寬度，2 倍解析度）。
+
+`e2e/size-label.mjs` 用 `e2e/make_a5_photo.py` 以 reportlab 畫一張虛構的 A5 社區通訊（標題 18 pt、內文 12 pt），再用 `mortise/eval/synth.py` 拍成手機照片；
+`E2E_RESULTS` 指定的 JSON 檔記下每一步的成功與否與數字（秒數、預選的尺寸、③有沒有重跑、下載檔的頁面大小）。
 
 e2e 其他環境變數：`E2E_API`（後端網址）、`MORTISE_SHOTS`（截圖目錄）、`E2E_CONVERT_TIMEOUT`（毫秒）。
 後端測試：專案根目錄 `python -m pytest tests/api/ tests/test_output_size.py`。
