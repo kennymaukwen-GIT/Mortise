@@ -38,7 +38,11 @@ def test_screenshot_size_and_text(dark):
     bullets = next(tb for tb in styled.pages[0].text_boxes if len(tb.paragraphs) == 4)  # 四個項目在同一個文字框
     assert all("".join(r.text for r in p.runs).startswith("• ") for p in bullets.paragraphs)  # 項目符號沒有丟
     sizes = {r.size_pt.value for p in bullets.paragraphs for r in p.runs}
-    assert sizes == {20.0}  # 量測的 19.8 到 20.3 pt 同段定案並吸附成 20 pt
+    # 原稿是 20 pt。2026-12 起量測值最多只吸附字級的 0.25%（settings.size_snap_max_rel，頁面大小不影響結果的設計）：
+    # 量得準的項目吸附成 20 pt；中英混排那一項量成 20.133 pt（誤差 ±0.6 pt），差 0.66% 吸不到，保留量到的值。
+    # 整合時試過「同框各段字級定案」讓它也變 20，成績單的截圖題 PowerPoint 0.997 → 0.716、彎曲照片 0.552 → 0.485，所以沒有採用。
+    assert 20.0 in sizes and all(abs(s - 20.0) <= 0.01 * 20.0 for s in sizes), sizes
+    assert sum(r.size_pt.value == 20.0 for p in bullets.paragraphs for r in p.runs[:1]) >= 3  # 四項裡至少三項是 20 pt
     title = styled.pages[0].text_boxes[0].paragraphs[0].runs[0]
     assert title.size_pt.value == 44.0 and title.bold and title.color.hex == "FFFFFF"
 
