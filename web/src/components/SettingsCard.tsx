@@ -25,12 +25,45 @@ export interface SettingsCardProps {
   onCorrect?: (items: CorrectionIn[]) => Promise<void>;
 }
 
+type ListedSize = { name: string; w: number; h: number };
+
+/** "None of these": the server's other guesses, then the common sizes, minus the buttons (same size within 1 mm, either way round). */
+function otherSizes(guess: SizeGuess, presets: PageSizePreset[]): ListedSize[] {
+  const same = (a: ListedSize, b: ListedSize) =>
+    (Math.abs(a.w - b.w) <= 1 && Math.abs(a.h - b.h) <= 1) || (Math.abs(a.w - b.h) <= 1 && Math.abs(a.h - b.w) <= 1);
+  const out: ListedSize[] = [];
+  const add = (c: ListedSize) => {
+    if (!(c.w > 0) || !(c.h > 0)) return;
+    if (guess.choices.some((x) => same(x, c)) || out.some((x) => same(x, c))) return;
+    out.push(c);
+  };
+  for (const c of guess.candidates) add(c);
+  const landscape = guess.w > guess.h;
+  for (const p of presets) {
+    const slide = p.width_mm > p.height_mm; // slides are listed landscape; the paper sizes portrait
+    const turn = !slide && landscape;
+    add({ name: p.label, w: turn ? p.height_mm : p.width_mm, h: turn ? p.width_mm : p.height_mm });
+  }
+  return out;
+}
+
 /**
  * Photos: the paper size the system guessed, how sure it is, and a one-click picker for other likely sizes.
  * When the server asks (sizes with the paper's shape can't be told apart in a photo), the likely sizes are buttons,
  * the suggestion first; "None of these" opens the other sizes and a custom size.
  */
-export function SizeGuessBlock({ guess, disabled, onCorrect }: { guess: SizeGuess; disabled?: boolean; onCorrect?: (items: CorrectionIn[]) => Promise<void> }) {
+export function SizeGuessBlock({
+  guess,
+  disabled,
+  onCorrect,
+  presets,
+}: {
+  guess: SizeGuess;
+  disabled?: boolean;
+  onCorrect?: (items: CorrectionIn[]) => Promise<void>;
+  /** The common output sizes (GET /api/page-sizes): "None of these" lists the ones that are not buttons yet. */
+  presets?: PageSizePreset[];
+}) {
   const { t, lang } = useI18n();
   const uid = useId();
   const [error, setError] = useState(false);
@@ -50,8 +83,10 @@ export function SizeGuessBlock({ guess, disabled, onCorrect }: { guess: SizeGues
           ? t("card.sizeAssumed", { w, h })
           : t("card.sizeNonstandard", { w, h });
   const asking = guess.choices.length >= 2 && !!onCorrect;
-  // Asking: the list holds only the sizes that are not already buttons.
-  const listed = asking ? guess.candidates.filter((c) => !guess.choices.some((x) => x.name === c.name)) : guess.candidates;
+  // Asking: the list holds the sizes that are not already buttons: the server's other guesses, then every common size
+  // (Letter, Legal, B4…), turned to the paper's orientation. Before, it held only the top guesses minus the buttons,
+  // and was often empty (a Letter page then had to be typed in by hand).
+  const listed = asking ? otherSizes(guess, presets ?? []) : guess.candidates;
   const send = async (width: number, height: number) => {
     if (!onCorrect) return;
     setError(false);
@@ -550,7 +585,7 @@ export function SettingsCard({ state, dispatch, formats, formatsError, presets, 
               {t("card.scoreOverall", { pct: Math.round(state.overallScore * 100) })}
             </p>
           )}
-          {guess && <SizeGuessBlock guess={guess} disabled={busy || state.progress.background} onCorrect={onCorrect} />}
+          {guess && <SizeGuessBlock guess={guess} disabled={busy || state.progress.background} onCorrect={onCorrect} presets={presets} />}
           {state.noGraphics && (
             <p className="result-card__warn" role="note" data-testid="no-graphics">
               {t("done.noGraphics")}

@@ -1773,7 +1773,12 @@ input.field__input {
   font-size: 16px; /* 16 px keeps iOS Safari from zooming in on focus */
   font-variant-numeric: tabular-nums;
 }
-.size-custom__apply {
+/* .btn--small（36 px）寫在後面，要提高權重才蓋得過；「都不是」打開的清單也要 44 px 高才好按（審查：兩個都只有 36 px） */
+.btn.size-custom__apply {
+  height: 44px;
+  min-height: 44px;
+}
+.size-other .pill-select select {
   height: 44px;
 }
 .result-card__warn {

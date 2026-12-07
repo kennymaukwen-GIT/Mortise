@@ -1,7 +1,7 @@
 // Photos: "Which size is this paper?" — sizes with the same shape are offered as buttons (the suggestion first);
 // "None of these" opens the other sizes and a custom size. Every pick is sent as a size correction.
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import type { CorrectionIn, PageInfo } from "../api/types";
+import type { CorrectionIn, PageInfo, PageSizePreset } from "../api/types";
 import { I18nProvider } from "../i18n/I18n";
 import { sizeGuess } from "../state/derive";
 import { SizeGuessBlock } from "./SettingsCard";
@@ -33,18 +33,28 @@ const photo = (patch: Partial<PageInfo>): PageInfo => ({
   ...patch,
 });
 
-function show(page: PageInfo, lang: "en" | "zh-Hant" = "en") {
+function show(page: PageInfo, lang: "en" | "zh-Hant" = "en", presets?: PageSizePreset[]) {
   const sent: CorrectionIn[][] = [];
   const onCorrect = vi.fn(async (items: CorrectionIn[]) => {
     sent.push(items);
   });
   render(
     <I18nProvider lang={lang}>
-      <SizeGuessBlock guess={sizeGuess(page)!} onCorrect={onCorrect} />
+      <SizeGuessBlock guess={sizeGuess(page)!} onCorrect={onCorrect} presets={presets} />
     </I18nProvider>,
   );
   return { sent, onCorrect };
 }
+
+// The common output sizes (GET /api/page-sizes), portrait; slides landscape.
+const PRESETS: PageSizePreset[] = [
+  { id: "A4", label: "A4", width_mm: 210, height_mm: 297 },
+  { id: "A5", label: "A5", width_mm: 148, height_mm: 210 },
+  { id: "B4", label: "B4", width_mm: 257, height_mm: 364 },
+  { id: "Letter", label: "Letter", width_mm: 215.9, height_mm: 279.4 },
+  { id: "Legal", label: "Legal", width_mm: 215.9, height_mm: 355.6 },
+  { id: "Slide 16:9", label: "Slide 16:9", width_mm: 338.67, height_mm: 190.5 },
+];
 
 describe("size guess from the server", () => {
   it("offers the same-shape sizes as choices in mm, the suggestion first, when the server asks", () => {
@@ -123,6 +133,34 @@ describe("Which size is this paper?", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use this size" }));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual([{ field: "size", value: { width: 160, height: 200, unit: "mm" } }]);
+  });
+
+  it("lists every common size that is not a button yet behind None of these, at least 44 px to tap", async () => {
+    // Before, the list held only the server's top guesses minus the buttons, and was often empty (a Letter page had to be typed).
+    const { sent } = show(photo({ size_candidates: [{ ...FAMILY[0], verdict: "snapped" }, FAMILY[1]] }), "en", PRESETS);
+    fireEvent.click(screen.getByRole("button", { name: "None of these" }));
+    const pick = screen.getByRole("combobox", { name: "Change the paper size" });
+    expect(within(pick).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Other size…",
+      "B4 (257 × 364 mm)",
+      "Letter (216 × 279 mm)",
+      "Legal (216 × 356 mm)",
+      "Slide 16:9 (339 × 191 mm)",
+    ]);
+    fireEvent.change(pick, { target: { value: "1" } });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual([{ field: "size", value: { width: 215.9, height: 279.4, unit: "mm" } }]);
+    expect(pick.closest(".size-other")).not.toBeNull(); // .size-other selects and the apply button get 44 px in app.css
+    expect(screen.getByRole("button", { name: "Use this size" })).toHaveClass("size-custom__apply");
+  });
+
+  it("turns the common sizes to the paper's orientation", () => {
+    const land = photo({ width_pt: pt(210), height_pt: pt(148), source_width_pt: pt(210), source_height_pt: pt(148), size_name: "A5 橫", size_candidates: [] });
+    show(land, "en", PRESETS);
+    fireEvent.click(screen.getByRole("button", { name: "None of these" }));
+    const opts = within(screen.getByRole("combobox", { name: "Change the paper size" })).getAllByRole("option").map((o) => o.textContent);
+    expect(opts).toContain("Letter (279 × 216 mm)");
+    expect(opts).toContain("Slide 16:9 (339 × 191 mm)");
   });
 
   it("speaks Traditional Chinese", () => {

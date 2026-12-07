@@ -309,6 +309,60 @@ def test_flow_margin_uses_the_rotated_extent():
     assert docx_flow._extent(flat) == (10.0, 20.0, 40.0, 60.0)
 
 
+def _flow_doc(store, header_text: str | None, width: float):
+    import io
+
+    from PIL import Image
+
+    from mortise.artifacts import Box, StyledTextBox
+
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), (230, 230, 210)).save(buf, "PNG")
+    bg = store.put_blob(buf.getvalue(), "image/png", "png")
+    k = width / 600.0
+    boxes = [StyledTextBox(id="p001-box-body", box=Box(x=40 * k, y=30 * k, w=400 * k, h=40 * k), z=1,
+                           paragraphs=[StyledParagraph(id="b1", runs=[_run("Body text", 18 * k)])])]
+    if header_text:
+        boxes.append(StyledTextBox(id="p001-box-hdr", box=Box(x=40 * k, y=8 * k, w=200 * k, h=12 * k), z=2,
+                                   paragraphs=[StyledParagraph(id="h1", runs=[_run(header_text, 9 * k)], role=Role.HEADER)]))
+    page = StyledPage(page_index=0, width_pt=width, height_pt=width * 0.75, background_image=bg, text_boxes=boxes,
+                      reading_order=[b.id for b in boxes])
+    return StyledDoc(target_mode=exact(TargetMode.CROSS_SOURCE, W), source_app=exact("unknown", W), pages=[page], styles=[])
+
+
+def _flow_xml(tmp_path, header_text, width):
+    import io
+    import zipfile
+
+    from lxml import etree
+
+    from mortise.pipeline.store import Store
+
+    store = Store(tmp_path / f"s{int(width)}{bool(header_text)}")
+    out = docx_flow.export(_flow_doc(store, header_text, width), "flow", Config.load(), store)
+    z = zipfile.ZipFile(io.BytesIO(store.read_blob(out.file)))
+    body = etree.fromstring(z.read("word/document.xml"))
+    hdr = etree.fromstring(z.read(next(n for n in z.namelist() if n.startswith("word/header"))))
+    return body, hdr
+
+
+def test_background_only_header_does_not_push_the_body_down(tmp_path):
+    """整頁底圖放在頁首：頁首沒有字時頁首距離 0、空段落 1pt 固定行高；
+    不然本文從「36pt＋一行字高」開始，頁面越小往下推得比例越多（同一張圖換尺寸，可重排的分數跳）。"""
+    w = DC.q
+    for width in (300.0, 1200.0):
+        body, hdr = _flow_xml(tmp_path, None, width)
+        mar = body.find(f".//{w('w:pgMar')}")
+        assert int(mar.get(w("w:header"))) == 0
+        sp = hdr.find(f".//{w('w:pPr')}/{w('w:spacing')}")
+        assert sp is not None and sp.get(w("w:lineRule")) == "exact" and int(sp.get(w("w:line"))) <= 20
+        assert hdr.find(f".//{w('w:drawing')}") is not None  # 底圖還在
+    # 頁首有字：照原本，距離跟著頁首字的位置，不動行高
+    body, hdr = _flow_xml(tmp_path, "Header line", 600.0)
+    assert int(body.find(f".//{w('w:pgMar')}").get(w("w:header"))) > 0
+    assert all(s.get(w("w:lineRule")) != "exact" for s in hdr.iter(w("w:spacing")))
+
+
 # ---------- 8. ⑦影像疊字要有多出來的墨跡、PowerPoint 位置分數不一刀切 ----------
 
 

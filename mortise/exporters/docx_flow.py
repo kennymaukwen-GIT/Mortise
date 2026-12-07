@@ -1511,6 +1511,20 @@ def export(doc: StyledDoc, basename: str, cfg: Config, store: Store) -> OutputFi
         p0 = hroot.find(q("w:p"))
         if p0 is None:
             p0 = sub(hroot, "w:p")
+        if not any((t.text or "").strip() for t in hroot.iter(q("w:t"))):
+            # 頁首只有底圖、沒有字：空段落改成 1pt 固定行高、頁首距離 0。
+            # 否則本文從「頁首距離（固定 36pt）＋一行預設字高」開始，比上邊界低時本文整個往下推；
+            # 這段是固定的 pt 數，同一份內容頁面越小、推得比例越多（換尺寸分數就變）
+            ppr = p0.find(q("w:pPr"))
+            if ppr is None:
+                ppr = el("w:pPr")
+                p0.insert(0, ppr)
+            for old in ppr.findall(q("w:spacing")):
+                ppr.remove(old)
+            sp_el = el("w:spacing", {"w:before": 0, "w:after": 0, "w:line": 20, "w:lineRule": "exact"})
+            style_el = ppr.find(q("w:pStyle"))
+            style_el.addnext(sp_el) if style_el is not None else ppr.insert(0, sp_el)
+            page_args["header_pt"] = 0.0
         p0.append(drawing_run(a, False))
         ctx.degrade("background", "整頁底圖", "放在頁首、文字後方，每頁重複", False)
         if len({r.sha256 for r in bg_images}) > 1 or len(bg_images) < len(doc.pages):
