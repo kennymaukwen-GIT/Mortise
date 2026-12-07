@@ -294,7 +294,13 @@ def out_of_range(c: _Compiled, X: np.ndarray) -> bool:
 
 
 def infer(c: _Compiled, X: np.ndarray) -> tuple[int, float, list[float]]:
-    """（選擇, 把握度, 每個選項的機率）。binary 的機率是 [p(false), p(true)]。"""
+    """（選擇, 把握度, 每個選項的機率）。binary 的機率是 [p(false), p(true)]。
+    算出非有限值時丟 InferenceError("not_finite")；numpy 的溢位、無效值警告一律不噴（由這裡的檢查接住）。"""
+    with np.errstate(all="ignore"):
+        return _infer(c, X)
+
+
+def _infer(c: _Compiled, X: np.ndarray) -> tuple[int, float, list[float]]:
     z = c.cal_a * _raw(c, X) + c.cal_b
     if not np.all(np.isfinite(z)):
         raise InferenceError("not_finite")

@@ -221,15 +221,25 @@ def test_native_pdf_has_no_bold_rows(plain):
     assert dec == {}  # 原生 PDF 的字全是從檔案讀出來的，不經過判斷點
 
 
-def _split_runs(el: ElementList, k: int) -> ElementList:
+def _is_unit(r) -> bool:
+    return bool(r.text.strip()) and r.font_size.source != Provenance.EXACT
+
+
+def _split_runs(el: ElementList, target: int) -> ElementList:
+    """把量測字切成更短的段，切到這頁有 target 個左右的單位就停（輸出內容不變：_runs 會把同樣式的段併回去）。"""
+    units = sum(1 for t in el.texts for r in t.runs if _is_unit(r))
     texts = []
     for t in el.texts:
         runs = []
         for r in t.runs:
-            if not r.text.strip() or len(r.text) <= k:
+            n = len(r.text)
+            if units >= target or n <= 1 or not _is_unit(r):
                 runs.append(r)
                 continue
-            runs += [r.model_copy(update={"text": r.text[i:i + k], "char_x": list(r.char_x[i:i + k])}) for i in range(0, len(r.text), k)]
+            k = max(1, -(-n // min(n, target - units + 1)))
+            pieces = [r.model_copy(update={"text": r.text[i:i + k], "char_x": list(r.char_x[i:i + k])}) for i in range(0, n, k)]
+            units += sum(1 for x in pieces if _is_unit(x)) - 1
+            runs += pieces
         texts.append(t.model_copy(update={"runs": runs}))
     return el.model_copy(update={"texts": texts})
 
@@ -240,10 +250,9 @@ def test_trace_overhead_on_a_500_unit_page(plain, tmp_path):
     doc = st.load("s1/source_doc", SourceDoc)
     specs = [st.load("s2/page-001", PageSpec)]
     el = st.load("s3/page-001", ElementList)
-    chars = sum(len(r.text) for t in el.texts for r in t.runs if r.text.strip())
-    el = _split_runs(el, max(1, chars // 520))
-    units = sum(1 for t in el.texts for r in t.runs if r.text.strip() and r.font_size.source != Provenance.EXACT)
-    assert units >= 500
+    el = _split_runs(el, 500)
+    units = sum(1 for t in el.texts for r in t.runs if _is_unit(r))
+    assert 500 <= units <= 520
     layout = st.load("s4/layout", Layout)
     cfg = _base_cfg()
 
