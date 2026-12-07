@@ -34,7 +34,7 @@ from ..tools.fonts import has_cjk, verification_font
 from ..tools.units import to_pt
 
 NAME = "s5"
-VERSION = "8"  # 7：頁面大小不影響結果的審查修正（原圖斷行的加寬方式、基準頁寬的框線與字級吸附）；8：單行格子留換行空間（_cell_wrap_room）
+VERSION = "9"  # 7：頁面大小不影響結果的審查修正（原圖斷行的加寬方式、基準頁寬的框線與字級吸附）；8：單行格子留換行空間（_cell_wrap_room）；9：同框各段的字級定案（_settle_box）
 
 _APPS = [
     ("powerpoint", "powerpoint"), ("impress", "libreoffice_impress"), ("keynote", "keynote"), ("google slides", "google_slides"),
@@ -169,13 +169,15 @@ def run(doc: SourceDoc, specs: list[PageSpec], elements: list[ElementList], layo
             single = sum(len(pars[pid].line_ids) for pid in tb.paragraph_ids) == 1
             wrap = not (single and c["single_line_no_wrap"])
             breaks: list[tuple[list[StyledRun], float, list[int]]] = []  # 各段（字、首行縮排、原圖每行第一個字的序號）
+            box_lines = [[lines[i2] for i2 in pars[pid].line_ids] for pid in tb.paragraph_ids]
+            box_settled = _settle_box(box_lines, w, c, doc_fonts)  # 各段先段內定案，再看同框各段（見 _settle_box）
             for i, pid in enumerate(tb.paragraph_ids):
                 p = pars[pid]
-                p_lines = [lines[i2] for i2 in p.line_ids]
-                runs = _runs(p_lines, p.joiners, w, c, subs, doc_fonts)
+                p_lines = box_lines[i]
+                runs = _runs(p_lines, p.joiners, w, c, subs, doc_fonts, settled=box_settled)
                 if wrap:
                     indent = p.first_line_indent * w
-                    runs = _keep_breaks(runs, lambda: _runs(p_lines, p.joiners, w, c, subs, doc_fonts, snap=False), box.w, indent, _slack_pt(c, w))
+                    runs = _keep_breaks(runs, lambda: _runs(p_lines, p.joiners, w, c, subs, doc_fonts, settled=box_settled, snap=False), box.w, indent, _slack_pt(c, w))
                     breaks.append((runs, indent, _source_starts(p_lines, p.joiners)))
                 for r in runs:
                     sig = (r.font.family.value, r.size_pt.value, r.bold, r.italic, r.color.hex)
@@ -1194,6 +1196,42 @@ def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict) -> dict[i
         italic = r.italic.value
         out[id(r)] = (pt, err, family or "unknown", conf, bold, italic)
     # 定案成同一個字級的段，吸附時要用同一個容差，否則同一行的字可能一段吸到整數、一段保留原值（例如標題變成兩種字級、被當成兩層標題）
+    widest: dict[float, float] = {}
+    for v in out.values():
+        widest[round(v[0], 6)] = max(widest.get(round(v[0], 6), 0.0), v[1])
+    return {k: (v[0], widest[round(v[0], 6)], *v[2:]) for k, v in out.items()}
+
+
+def _settle_box(paras: list[list[TextLine]], w: float, c: dict, doc_fonts: dict) -> dict[int, tuple[float, float, str, float, bool, bool]]:
+    """同一個文字框裡各段的字級定案（量測產線）：先各段自己定案（_settle），再和全框比。
+    某段的字級和全框的加權中位數（字數 × 信心值）差距不超過它自己的量測誤差、也不超過 settle_box_size_rel，就改用中位數。
+
+    為什麼：項目符號清單常常一個項目一段。量得準的項目都是 20.00 pt、吸附到 20；量不準的那段（例如中英混排，誤差 ±0.6 pt）
+    量成 20.133 pt，吸附上限 size_snap_max_rel（0.25%）吸不到 20，同一個框裡就變成兩種字級，使用者在編輯軟體裡會看到 20.1。
+    只用比例與量測誤差判斷，與頁面大小無關；量得準的段（誤差小）不會被拉走，真的不同的字級（差距超過 settle_box_size_rel）也不會合併。
+    回傳格式同 _settle（全框的段放在同一個 dict，key 是 id(run)）。"""
+    out: dict[int, tuple[float, float, str, float, bool, bool]] = {}
+    for p_lines in paras:
+        out.update(_settle(p_lines, w, c, doc_fonts))
+    rel = float(c.get("settle_box_size_rel", 0.0))
+    if rel <= 0 or len(paras) < 2 or not out:
+        return out
+    weights = sorted((out[id(r)][0], len(r.text.strip()) * max(r.font_size.confidence, 0.05)) for ln in (x for pl in paras for x in pl) for r in ln.runs if id(r) in out)
+    total = sum(wt for _, wt in weights)
+    acc, median = 0.0, weights[-1][0]
+    for v, wt in weights:
+        acc += wt
+        if acc >= total / 2:
+            median = v
+            break
+    moved = False
+    for k, v in out.items():
+        if v[0] != median and abs(v[0] - median) <= min(v[1], rel * median):
+            out[k] = (median, *v[1:])
+            moved = True
+    if not moved:
+        return out
+    # 定案成同一個字級的段，吸附時用同一個容差（同 _settle 的最後一步）
     widest: dict[float, float] = {}
     for v in out.values():
         widest[round(v[0], 6)] = max(widest.get(round(v[0], 6), 0.0), v[1])

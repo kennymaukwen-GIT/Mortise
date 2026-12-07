@@ -74,3 +74,35 @@ def test_small_heading_near_bottom_with_content_below_is_not_footer():
     roles = {p.id: p.role.value for p in _roles(paras, {ln.id: ln for ln in lines}, Spec(), {"page_number_band": 0.12, "title_size_ratio": 1.4})}
     assert roles["p2"] != Role.FOOTER, roles
     assert roles["p4"] == Role.FOOTER, roles
+
+
+def test_box_size_settle_unifies_uncertain_bullet_only():
+    """同一個文字框裡的項目符號：量不準（誤差 ±0.6 pt）的那段 20.133 pt 改用全框的 20 pt，吸附後全框同一個字級；
+    量得準的段不被拉走；差 5.8% 的兩段（投影片照片的 19.12 與 18.01 pt）不合併。全部是合成數字。"""
+    from mortise.artifacts import Color, Point, Provenance, Quad, TextLine, TextRun, measured
+    from mortise.config import Config
+    from mortise.stages.s5_settings import _runs, _settle_box
+
+    W = 960.0
+    c = Config.load().section("settings")
+
+    def line(i, text, size, err, conf):
+        q = Quad.from_rect(0.1, 0.1 * (i + 1), 0.5, 0.1 * (i + 1) + size / W)
+        m = lambda v: measured(v, 0.9, Provenance.MEASURED, "t")  # noqa: E731
+        run = TextRun(text=text, quad=q, font_size=measured(size / W, conf, Provenance.MEASURED, "t", error=err / W),
+                      bold=m(False), italic=m(False), color=m(Color(r=0, g=0, b=0)))
+        return TextLine(id=f"l{i}", quad=q, z=i, baseline=(Point(x=0.1, y=0.2), Point(x=0.5, y=0.2)), runs=[run])
+
+    bullets = [[line(0, "• First item done", 20.0, 0.005, 0.9)], [line(1, "• Second item Word and Excel", 20.133, 0.6, 0.3)],
+               [line(2, "• Third item beta", 20.0, 0.013, 0.9)], [line(3, "• Fourth item launch", 20.0, 0.04, 0.9)]]
+    settled = _settle_box(bullets, W, c, {})
+    sizes = {r.size_pt.value for p in bullets for r in _runs(p, [], W, c, {}, {}, settled=settled)}
+    assert sizes == {20.0}
+    # 只看各段自己（舊的做法）時，20.133 那段吸不到 20（吸附上限 size_snap_max_rel）
+    assert {r.size_pt.value for p in bullets for r in _runs(p, [], W, c, {}, {})} == {20.0, 20.133}
+    # 量得準的段不被拉走：誤差 0.01 pt、差 0.1 pt 的段保留原值
+    sharp = [[line(0, "Body text one", 20.0, 0.005, 0.9)], [line(1, "Body text two two", 20.1, 0.01, 0.9)], [line(2, "Body text three", 20.0, 0.01, 0.9)]]
+    assert sorted({round(v[0], 3) for v in _settle_box(sharp, W, c, {}).values()}) == [20.0, 20.1]
+    # 真的不同的字級不合併
+    mixed = [[line(0, "First paragraph mixes Chinese and English text " * 2, 19.12, 0.57, 0.5)], [line(1, "Second paragraph", 18.01, 0.54, 0.4)]]
+    assert sorted({round(v[0], 2) for v in _settle_box(mixed, W, c, {}).values()}) == [18.01, 19.12]
