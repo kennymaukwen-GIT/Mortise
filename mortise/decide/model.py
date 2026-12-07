@@ -282,6 +282,8 @@ def _raw(c: _Compiled, X: np.ndarray) -> np.ndarray:
             x = X32[i, np.where(internal, f, 0)]
             nxt = np.where(x <= c.thr[idx], c.left[idx], c.right[idx])
             idx = np.where(internal, nxt, idx)
+        else:
+            raise InferenceError("node_order")  # 走了 MAX_DEPTH + 1 步還沒到葉節點（載入檢查不該讓這種樹進來）
         out[i] += c.rate * float(c.value[idx].sum())
     return out
 

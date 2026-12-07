@@ -178,7 +178,7 @@ def test_replay_recomputed_stage4_uses_stored_answers(faked_job, tmp_path, monke
     (job / "artifacts" / "s4" / "page-001.json").unlink()
     before = _ledger_lines(job)
     _replay_env(monkeypatch)
-    pipe, events = _run(job)
+    _, events = _run(job)
     assert _status(events, 3) == {"cached"} and "start" in _status(events, 4)
     assert (job / "artifacts" / "s4" / "page-001.json").read_text(encoding="utf-8") == original
     log = [json.loads(x) for x in (job / "ai" / "calls.jsonl").read_text(encoding="utf-8").splitlines()]

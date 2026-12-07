@@ -109,14 +109,16 @@ def test_active_content_changes_dm(plain, tmp_path):
 
 
 def test_scorecard_file_name_differs_with_models(plain, tmp_path):
-    """成績單的檔名是 <引擎版本>.json（scorecard.run_scorecard 用含模型的設定呼叫 engine.describe）。"""
+    """成績單的檔名是 <引擎版本>.json：用空的題目清單跑 run_scorecard，放與不放模型各一次，檔名不同。"""
     from mortise.eval import scorecard
 
-    f = _active(tmp_path, {"screenshot": _pack()})
-    without = engine.describe(scorecard._load_cfg(None))["version"]
-    with_models = engine.describe(scorecard._load_cfg(None, f))["version"]
-    assert without == plain["version"]
-    assert with_models != without and with_models.startswith(without + "-dm")
+    f = _active(tmp_path / "learn", {"screenshot": _pack()})
+    a = scorecard.run_scorecard(tmp_path / "a", "quick", jobs=1, items=[])
+    b = scorecard.run_scorecard(tmp_path / "b", "quick", jobs=1, items=[], models_path=f)
+    without, with_models = Path(a["_paths"]["json"]).stem, Path(b["_paths"]["json"]).stem
+    assert without == plain["version"] == a["engine"]["version"]
+    assert with_models == b["engine"]["version"] != without and with_models.startswith(without + "-dm")
+    assert not any(e.get("where") == "models" for e in b["errors"])
     assert scorecard._models_record(scorecard._load_cfg(None, f))["active"] == [["s5.bold", "screenshot", _pack()["id"]]]
 
 
