@@ -1,8 +1,8 @@
 // The big black frame: drop a file in, page through it, watch the conversion, compare and correct the result.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode } from "react";
 import * as api from "../api/client";
 import { ApiError } from "../api/client";
-import type { CorrectionIn, FormatInfo, PageElements, PageGeometry, PageInfo } from "../api/types";
+import type { CorrectionIn, FormatInfo, LearnedModel, PageElements, PageGeometry, PageInfo } from "../api/types";
 import { useI18n } from "../i18n/I18n";
 import { formatName, LIBREOFFICE_PREVIEW, targetApp } from "../lib/catalog";
 import { hasCjk } from "../lib/errors";
@@ -13,9 +13,10 @@ import { detectedSizeMm, pageGeometry, sizeGuess, sizeNameFor } from "../state/d
 import { cornersCorrection } from "../lib/quad";
 import { confirmedElements, PAGE_TAGS } from "../state/feedback";
 import type { FeedbackState } from "../state/useFeedback";
-import { pageCount, type Action, type FrameMessage, type State, type View } from "../state/store";
+import { isWorking, pageCount, type Action, type FrameMessage, type State, type View } from "../state/store";
 import { EditDialog, EditLayer } from "./EditLayer";
 import { PageReportDialog } from "./Feedback";
+import { JobActions } from "./JobActions";
 import { Alert, Camera, ChevronLeft, ChevronRight, Close, Corners, Grid, Info, More, Pencil, Upload } from "./Icons";
 import { onMenuKeyDown, PopoverPanel, usePopoverDismiss } from "./Popover";
 import { QuadEditor, reasonKey } from "./QuadEditor";
@@ -43,6 +44,17 @@ export interface StageProps {
   onJobMissing: () => void;
   /** Ratings and reports of the job on screen. */
   feedback?: FeedbackState;
+  /** 有工作載入時，舞台上方的動作列（JobActions）：兩個都給了才顯示。 */
+  onStartOver?: () => void;
+  onDeleteJob?: () => void;
+  /** 「改回規則」之後跟著重跑的進度。 */
+  onRestarted?: () => void;
+  /** 這台電腦的擁有者（動作列多「改回規則」的條件之一）。 */
+  owner?: boolean;
+  /** 這份工作用到的學出來的模型（GET /api/jobs/{id} 的 learned_models）。 */
+  learnedModels?: LearnedModel[];
+  /** 空白畫面上傳區下方的東西（上傳時的同意開關）。 */
+  uploadExtras?: ReactNode;
 }
 
 function useFrameMessage(m: FrameMessage | null): string | null {
@@ -270,7 +282,7 @@ export function canAdjustPage(page: PageInfo | undefined, filename: string | nul
   return /\.(png|jpe?g)$/i.test(filename ?? "");
 }
 
-export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile, onTakePhoto, formats, onDropFile, onCancel, onRetry, onCorrect, onJobMissing, feedback }: StageProps) {
+export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile, onTakePhoto, formats, onDropFile, onCancel, onRetry, onCorrect, onJobMissing, feedback, onStartOver, onDeleteJob, onRestarted, owner = false, learnedModels, uploadExtras }: StageProps) {
   const { t, lang } = useI18n();
   const [dragOver, setDragOver] = useState(false);
   const dragDepth = useRef(0);
@@ -596,6 +608,20 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
   const quickEntry = isDone && !adjusting && !prog.background && !state.editMode && !review && view !== "overlay";
 
   return (
+    <>
+      {state.jobId && onStartOver && onDeleteJob && (
+        <JobActions
+          jobId={state.jobId}
+          filename={state.jobFilename}
+          owner={owner}
+          learnedModels={learnedModels ?? []}
+          busy={isWorking(state)}
+          onReplace={onPickFile}
+          onRestart={onStartOver}
+          onDelete={onDeleteJob}
+          onRestarted={onRestarted ?? (() => {})}
+        />
+      )}
     <section
       className={"stage" + (dragOver ? " is-dragover" : "") + (state.phase === "empty" ? " is-empty" : "")}
       aria-label={t("drop.zone")}
@@ -626,6 +652,7 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
               <Alert size={18} /> {frameMsg}
             </p>
           )}
+          {uploadExtras}
         </div>
       )}
 
@@ -1012,5 +1039,6 @@ export function Stage({ state, dispatch, maxMb, serverHasLibreOffice, onPickFile
 
       {quick && isDone && state.jobId && <QuickLabel jobId={state.jobId} onClose={() => setQuick(false)} onApply={onCorrect} />}
     </section>
+    </>
   );
 }

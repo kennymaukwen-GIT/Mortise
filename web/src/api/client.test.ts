@@ -51,6 +51,26 @@ describe("api client", () => {
     expect(fd.get("allow_training")).toBe("false");
   });
 
+  it("sends the three consent switches, and allow_training as the keep-a-copy switch for older servers", () => {
+    const file = new File(["x"], "a.pdf", { type: "application/pdf" });
+    const fd = buildJobForm({ file, outputs: ["pdf"], learn: true, keep_copy: false, cloud: false, allow_training: false });
+    expect(fd.get("learn")).toBe("true");
+    expect(fd.get("keep_copy")).toBe("false");
+    expect(fd.get("cloud")).toBe("false");
+    expect(fd.get("allow_training")).toBe("false");
+    const copy = buildJobForm({ file, outputs: ["pdf"], learn: false, keep_copy: true, cloud: true });
+    expect(copy.get("learn")).toBe("false");
+    expect(copy.get("keep_copy")).toBe("true");
+    expect(copy.get("cloud")).toBe("true");
+    expect(copy.get("allow_training")).toBe("true");
+    // Switches that were not given are not sent (the server uses its defaults).
+    const old = buildJobForm({ file, outputs: ["pdf"], allow_training: true });
+    expect(old.has("learn")).toBe(false);
+    expect(old.has("keep_copy")).toBe(false);
+    expect(old.has("cloud")).toBe(false);
+    expect(old.get("allow_training")).toBe("true");
+  });
+
   it("reads FastAPI error bodies", () => {
     expect(errorMessage({ detail: "檔案超過 100 MB 上限。" }, "x")).toBe("檔案超過 100 MB 上限。");
     expect(errorMessage({ detail: [{ msg: "field required" }, { msg: "bad" }] }, "x")).toBe("field required; bad");

@@ -2,14 +2,14 @@
 import { useCallback, useEffect, useRef, type Dispatch } from "react";
 import * as api from "../api/client";
 import { ApiError } from "../api/client";
-import type { CorrectionIn, FormatInfo, PageSizePreset } from "../api/types";
+import type { ConsentValue, CorrectionIn, FormatInfo, PageSizePreset } from "../api/types";
 import { fromException, fromServerFailure } from "../lib/errors";
 import { isTouchDevice } from "../lib/device";
 import { checkFile, sniff } from "../lib/files";
 import { looksHeic, preparePicture, PrepError, prepKind, type PrepInfo } from "../lib/imagePrep";
 import { openLocal, OpenError } from "../lib/localDoc";
 import { deleteSoon, resumePendingDeletes } from "../lib/pendingDelete";
-import type { RecentJob } from "../lib/storage";
+import { saveConsent, type RecentJob } from "../lib/storage";
 import { blocks, canAddFormat, resolveOrigin, resolveTarget, scoresFor, settingsFromIntent, sourceOrientation, specFromIntent, specOf } from "./derive";
 import { isWorking, type Action, type FrameMessage, type State } from "./store";
 
@@ -18,7 +18,10 @@ export interface ControllerDeps {
   accepted: string[];
   presets: PageSizePreset[];
   formats: FormatInfo[];
-  allowTraining: boolean;
+  /** 上傳時送出的三個同意開關（App 依伺服器給的預設與這個瀏覽器存過的選擇算好）。 */
+  consent: ConsentValue;
+  /** changeConsent() 把改過的開關存好之後通知 App 重讀。 */
+  onConsentChanged?: () => void;
   onRecent: (job: RecentJob) => void;
   onRecentRemoved: (jobId: string) => void;
   notify: (text: string) => void;
@@ -42,6 +45,8 @@ export interface Controller {
   convertAgain(): void;
   /** A picture, element list or download of the current job failed: find out whether the job is still on the server. */
   checkJob(): Promise<void>;
+  /** 使用者改了同意開關：只存這次改的那幾個（其他的照舊跟著伺服器給的預設）。 */
+  changeConsent(next: ConsentValue): void;
 }
 
 /** Message for a file the browser could not open. */
@@ -279,7 +284,10 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
           outputs: [format],
           ...(origin.kind === "ok" ? { width: origin.width, height: origin.height, unit: "mm" as const } : {}),
           ...(target.kind === "ok" ? { target_width: target.width, target_height: target.height, target_unit: "mm" as const } : {}),
-          allow_training: d.allowTraining,
+          learn: d.consent.learn,
+          keep_copy: d.consent.keep_copy,
+          cloud: d.consent.cloud,
+          allow_training: d.consent.keep_copy,
         },
         { onUpload: (f) => dispatch({ type: "UPLOAD_PROGRESS", fraction: f }), signal: ctrl.signal },
       );
@@ -457,5 +465,14 @@ export function useController(state: State, dispatch: Dispatch<Action>, deps: Co
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  return { openFile, convert, cancel, retry, correct, startOver, deleteFromServer, openJob, deleteJob, convertAgain, checkJob };
+  const changeConsent = useCallback((next: ConsentValue) => {
+    const cur = depsRef.current.consent;
+    const patch: Partial<ConsentValue> = {};
+    for (const k of ["learn", "keep_copy", "cloud"] as const) if (next[k] !== cur[k]) patch[k] = next[k];
+    if (!Object.keys(patch).length) return;
+    saveConsent(patch);
+    depsRef.current.onConsentChanged?.();
+  }, []);
+
+  return { openFile, convert, cancel, retry, correct, startOver, deleteFromServer, openJob, deleteJob, convertAgain, checkJob, changeConsent };
 }

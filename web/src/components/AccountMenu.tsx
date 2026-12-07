@@ -7,7 +7,7 @@ import { shortName } from "../lib/files";
 import type { RecentJob } from "../lib/storage";
 import { FORMAT_SHORT } from "../lib/catalog";
 import { qrPath } from "../lib/qr";
-import { User } from "./Icons";
+import { ChevronRight, User } from "./Icons";
 import { PopoverPanel, usePopoverDismiss } from "./Popover";
 
 export interface AccountMenuProps {
@@ -16,6 +16,10 @@ export interface AccountMenuProps {
   allowTraining: boolean;
   onAllowTraining: (v: boolean) => void;
   recent: RecentJob[];
+  /** 這台電腦的擁有者（GET /api/learn/status）：才看得到「學習紀錄」與「我的檔案」。 */
+  owner?: boolean;
+  onOpenLearn?: () => void;
+  onOpenMyFiles?: () => void;
   currentJobId: string | null;
   onOpenJob: (j: RecentJob) => void;
   onDeleteJob: (j: RecentJob) => void;
@@ -195,6 +199,39 @@ export function AccountMenu(p: AccountMenuProps) {
             <p className="acct-soon">{t("account.soon")}</p>
             <p className="acct-muted">{t("account.soonDetail")}</p>
           </section>
+
+          {p.owner && (p.onOpenLearn || p.onOpenMyFiles) && (
+            <section className="acct-section acct-entries" data-testid="owner-entries">
+              {p.onOpenLearn && (
+                <button
+                  type="button"
+                  className="acct-entry"
+                  data-testid="open-learn"
+                  onClick={() => {
+                    setOpen(false);
+                    btn.current?.focus();
+                    p.onOpenLearn?.();
+                  }}
+                >
+                  {t("learn.menu")} <ChevronRight size={18} />
+                </button>
+              )}
+              {p.onOpenMyFiles && (
+                <button
+                  type="button"
+                  className="acct-entry"
+                  data-testid="open-my-files"
+                  onClick={() => {
+                    setOpen(false);
+                    btn.current?.focus();
+                    p.onOpenMyFiles?.();
+                  }}
+                >
+                  {t("myfiles.menu")} <ChevronRight size={18} />
+                </button>
+              )}
+            </section>
+          )}
 
           <section className="acct-section">
             <h2 className="acct-heading" id="acct-lang">

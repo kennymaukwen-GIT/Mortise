@@ -1,0 +1,140 @@
+/* 動作列（JobActions.tsx）：舞台上方一條黑底白框的列，左邊檔名，右邊有文字的按鈕（至少 44 像素高）。
+   列本身窄（手機、或桌面上舞台欄不寬）時，按鈕縮成「圖示在上、文字在下」兩行。 */
+
+.jobbar-wrap {
+  container-type: inline-size;
+  flex: none;
+}
+.jobbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 6px 6px 6px 18px;
+  border: var(--frame-border, 2px) solid var(--c-line, #fff);
+  border-radius: 18px;
+  background: #000;
+  color: #fff;
+}
+.jobbar__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  font-weight: 600;
+}
+.jobbar__buttons {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+.jobbar__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1.5px solid #fff;
+  border-radius: 12px;
+  background: #000;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.jobbar__btn svg {
+  flex: none;
+}
+.jobbar__btn:hover:not(:disabled) {
+  background: var(--c-hover-dark, rgba(255, 255, 255, 0.14));
+}
+.jobbar__btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.jobbar__btn--danger {
+  border-color: var(--c-danger, #ff6b63);
+  color: var(--c-danger, #ff6b63);
+}
+
+@container (max-width: 640px) {
+  /* 窄的時候檔名只剩幾個字、看不出是哪份（頁首的「檔案」按鈕已經寫著完整檔名），
+     所以畫面上不顯示，只留給螢幕報讀；按鈕平分整條列。 */
+  .jobbar {
+    gap: 0;
+    padding: 5px;
+    border-radius: 16px;
+  }
+  .jobbar__name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .jobbar__buttons {
+    flex: 1 1 auto;
+    gap: 4px;
+  }
+  .jobbar__btn {
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 58px;
+    min-height: 54px;
+    padding: 4px 6px;
+    font-size: 12px;
+    line-height: 1.15;
+  }
+}
+
+/* 確認框：蓋在整個畫面上（不是只蓋舞台），白底卡片沿用 .dialog。 */
+.jobbar-ask {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.6);
+}
+.jobbar-ask__panel {
+  padding: 22px 24px 20px;
+}
+.jobbar-ask__title {
+  margin: 0 0 10px;
+  font-size: 19px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.jobbar-ask__body {
+  margin: 0 0 16px;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.jobbar-ask__error {
+  margin: 0 0 14px;
+  color: var(--c-danger-ink, #b3261e);
+  font-size: 14px;
+}
+.jobbar-ask__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.jobbar-ask__actions .btn {
+  min-height: 44px;
+}
+.jobbar-ask__danger {
+  background: var(--c-danger-ink, #b3261e);
+  color: #fff;
+}
+.jobbar-ask__danger:hover:not(:disabled) {
+  background: #8f1e18;
+}

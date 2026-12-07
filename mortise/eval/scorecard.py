@@ -1,6 +1,6 @@
 """成績單：一個引擎版本（見 mortise/engine.py）在固定考卷上的成績。
 
-    python -m mortise.eval scorecard [--quick] --out 目錄 [--jobs 2] [--seed 0] [--config 覆寫檔.toml]
+    python -m mortise.eval scorecard [--quick] --out 目錄 [--jobs 2] [--seed 0] [--config 覆寫檔.toml] [--models 模型清單.json]
     python -m mortise.eval scorecard compare 舊.json 新.json [--gate 指標=容許量 ...] [--gates 門檻檔.json] [--md 輸出.md]
                                             [--exact] [--no-regress] [--enabled-groups screenshot,photo]
 
@@ -27,7 +27,8 @@
   另外保留評測模組（runner.py）算出的其他指標（字型命中率、顏色差、段落分組……），都在 JSON 裡。
 
 三、輸出（--out 目錄）
-  <引擎版本>.json   完整成績（mortise.scorecard/1）：引擎版本與組成、考卷、每一題的指標、依輸入類型的平均、重點、錯誤
+  <引擎版本>.json   完整成績（mortise.scorecard/1）：引擎版本與組成、考卷、每一題的指標、依輸入類型的平均、重點、錯誤，
+                    以及機器指紋、有沒有用 Claude、用了哪些判斷點的模型（--models；預設不用，不讀 MORTISE_MODELS）
   <引擎版本>.md     給人看的繁體中文成績單
   工作目錄（流水線的中間產物）預設放在暫存目錄、跑完刪掉；--work 目錄 可以保留（會放在 目錄/<引擎版本>/ 底下，
   不同引擎版本不共用快取：快取鍵不含程式碼雜湊，共用會拿到舊程式的結果）。
@@ -314,14 +315,37 @@ def _ai_state(cfg: Optional[Config] = None) -> dict[str, Any]:
     return {"pipeline_ai": os.environ.get("MORTISE_PIPELINE_AI"), "ai": os.environ.get("MORTISE_AI"), "provider": provider}
 
 
-def _evaluate_item(item: dict, sample_path: str, work: str, cfg_path: Optional[str], outputs: list[str], seed: int) -> dict[str, Any]:
+def _load_cfg(cfg_path: Optional[str | Path], models_path: Optional[str | Path] = None,
+              on_error: Optional[Callable[[str, str, str], None]] = None) -> Config:
+    """設定與模型組。沒給 models_path 時與以前完全一樣（不碰 mortise.decide）；給了才載入那份 active.json 格式的模型清單。
+    成績單不讀環境變數 MORTISE_MODELS：考試要可重現，預設不用任何模型。"""
+    override = Path(cfg_path) if cfg_path else None
+    if not models_path:
+        return Config.load(override)
+    from ..decide.model import load_models_file
+
+    return Config.load(override, models=load_models_file(models_path, on_error=on_error))
+
+
+def _models_record(cfg: Config) -> dict[str, Any]:
+    """成績單記下用了哪些模型：判斷指紋與（判斷點、分組、模型 id）；不記檔案路徑。沒有模型時是空的。"""
+    ms = getattr(cfg, "models", None)
+    if not ms:
+        return {"fingerprint": "", "active": []}
+    from ..decide.model import fingerprint
+
+    return {"fingerprint": fingerprint(ms), "active": [[e[0], e[1], e[2]] for e in ms.entries()]}
+
+
+def _evaluate_item(item: dict, sample_path: str, work: str, cfg_path: Optional[str], outputs: list[str], seed: int,
+                   models_path: Optional[str] = None) -> dict[str, Any]:
     """（在子行程裡）評一份文件：原生＋各種干擾，再補上成績單自己的指標。不丟例外。"""
     os.environ.setdefault("MORTISE_OFFLINE", "1")
     os.environ.setdefault("MORTISE_PIPELINE_AI", "off")  # 考卷不用 Claude（見 run_scorecard）
     from ..pipeline import Pipeline
     from .runner import Sample, evaluate_sample, load_artifacts, page_layout
 
-    cfg = Config.load(Path(cfg_path) if cfg_path else None)
+    cfg = _load_cfg(cfg_path, models_path)
     it = Item(**item)
     sample = Sample(Path(sample_path), it.name, it.group)
     t0 = time.time()
@@ -448,14 +472,18 @@ def aggregate(evaluations: list[dict]) -> dict[str, Any]:
 
 def run_scorecard(out_dir: Path, suite: str = "full", seed: int = 0, jobs: int = 2, cfg_path: Optional[Path] = None,
                   work: Optional[Path] = None, fixtures: Optional[Path] = None, items: Optional[list[Item]] = None,
-                  outputs: Optional[list[str]] = None, say: Optional[Callable[[str], None]] = None) -> dict[str, Any]:
-    """跑一份考卷，寫出 <引擎版本>.json 與 .md。回傳成績單 dict（另含 "_paths"）。"""
+                  outputs: Optional[list[str]] = None, say: Optional[Callable[[str], None]] = None,
+                  models_path: Optional[Path] = None) -> dict[str, Any]:
+    """跑一份考卷，寫出 <引擎版本>.json 與 .md。回傳成績單 dict（另含 "_paths"）。
+    models_path：active.json 格式的模型清單（--models）；有模型時引擎版本（也就是檔名）多 -dm。預設不用任何模型。"""
     from .. import engine
 
     say = say or (lambda s: None)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    cfg = Config.load(cfg_path)
+    model_errors: list[dict] = []
+    cfg = _load_cfg(cfg_path, models_path,
+                    lambda slot, group, code: model_errors.append({"sample": "", "where": "models", "error": f"模型載入失敗：{slot} {group} {code}"}))
     eng = engine.describe(cfg)
     items = items if items is not None else SUITES[suite]
     outputs = outputs or SUITE_OUTPUTS.get(suite, SUITE_OUTPUTS["quick"])
@@ -474,11 +502,12 @@ def run_scorecard(out_dir: Path, suite: str = "full", seed: int = 0, jobs: int =
     ai_state = _ai_state(cfg)
     from . import machine as _machine
 
-    fingerprint = _machine.fingerprint()
+    # 機器指紋；另記這次引擎的 -ocr、-uv（規格要求表頭記它們；它們已在引擎版本裡，所以不算進機器指紋的雜湊，見 machine.py）
+    fingerprint = {**_machine.fingerprint(), "ocr": eng["components"]["ocr"]["hash"][:6], "uv": eng["components"]["uvdoc"]["tag"]}
     t0 = time.time()
     load0 = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
     results: list[dict] = []
-    errors: list[dict] = []
+    errors: list[dict] = list(model_errors)
     try:
         tasks = []
         for it in items:
@@ -487,7 +516,8 @@ def run_scorecard(out_dir: Path, suite: str = "full", seed: int = 0, jobs: int =
             except Exception as e:  # noqa: BLE001
                 errors.append({"sample": it.name, "where": "input", "error": f"{type(e).__name__}: {e}"})
         tasks.sort(key=lambda t: -(len(t[0].variants) * t[0].pages))  # 題目多的先跑
-        args = [(asdict(it), str(p), str(work_dir), str(cfg_path) if cfg_path else None, list(outputs), int(seed)) for it, p in tasks]
+        args = [(asdict(it), str(p), str(work_dir), str(cfg_path) if cfg_path else None, list(outputs), int(seed),
+                 str(models_path) if models_path else None) for it, p in tasks]
         # 一律在新的子行程裡評（--jobs 1 也是）：③的文字辨識模型在一個行程裡只載入一次，在這個行程裡評的話，
         # 換了 OCR 模型的設定也會沿用先前載入的模型，成績單卻記著新模型的版本
         import multiprocessing as mp
@@ -530,6 +560,7 @@ def run_scorecard(out_dir: Path, suite: str = "full", seed: int = 0, jobs: int =
         # 有沒有用 Claude：評分子行程裡實際拿到的供應商（全部是 NullProvider 才確定沒用）
         "ai": {**ai_state, "providers": sorted({str((r.get("ai") or {}).get("provider")) for r in results}) or [ai_state["provider"]],
                "pipeline_ai_in_workers": sorted({str((r.get("ai") or {}).get("pipeline_ai")) for r in results})},
+        "models": _models_record(cfg),  # 這份成績單用了哪些模型（預設沒有）
         "wall_seconds": round(wall, 1),
         "items": [asdict(it) for it in items],
         "exam": exam_fingerprint(items, fixtures),
@@ -585,6 +616,12 @@ def _ai_summary(ai: Optional[dict]) -> str:
     return f"MORTISE_PIPELINE_AI={ai.get('pipeline_ai') or '沒設'}、MORTISE_AI={ai.get('ai') or '沒設'}；{used}"
 
 
+def _models_summary(models: Optional[dict]) -> str:
+    if not models or not models.get("active"):
+        return "沒有（全部用規則）"
+    return "、".join(f"{a[0]}／{a[1]}：{a[2]}" for a in models["active"]) + f"（判斷指紋 `{models.get('fingerprint')}`）"
+
+
 def render_markdown(card: dict) -> str:
     eng = card["engine"]
     L = [f"# Mortise 成績單：{eng['name']}", "", f"- 引擎版本：`{eng['version']}`",
@@ -594,6 +631,7 @@ def render_markdown(card: dict) -> str:
          f"- 考卷指紋：`{(card.get('exam') or {}).get('hash', '—')}`（考卷檔與出題、評分程式的雜湊；不同時兩份成績單不能直接比）",
          f"- 機器：{_machine_summary((card.get('machine') or {}).get('fingerprint'))}（機器指紋不同的兩份成績單不可以逐項比）",
          f"- Claude：{_ai_summary(card.get('ai'))}",
+         f"- 判斷點的模型：{_models_summary(card.get('models'))}",
          "- 方向：↑ 越高越好，↓ 越低越好。「影像題」是截圖、掃描、照片（原生 PDF 不經過文字辨識，不算在文字與四角裡）。", "",
          "## 重點", "", "| 項目 | 方向 | 單位 | 分數 | 題數 | 範圍 |", "|---|---|---|---|---|---|"]
     for k, h in card["headline"].items():
@@ -683,15 +721,19 @@ def exam_diff(old: dict, new: dict) -> dict[str, Any]:
 
 
 def machine_check(old: dict, new: dict) -> dict[str, Any]:
-    """兩份成績單是不是同一台機器跑的（比機器指紋的雜湊）。same：True 相同、False 不同、None 至少一份沒有記（較早的成績單）。"""
+    """兩份成績單是不是同一台機器跑的（比機器指紋的雜湊）。same：True 相同、False 不同、None 至少一份沒有記（較早的成績單）。
+
+    雜湊用成績單裡記的欄位「現在重算」，不直接拿當時存的 hash：哪些欄位算進雜湊（machine._HASHED）以後若改了
+    （例如決定把 -ocr、-uv 也算進去），已經存好的基準不用重跑，照新規則比就好。"""
     from . import machine as _machine
 
     fo = (old.get("machine") or {}).get("fingerprint")
     fn = (new.get("machine") or {}).get("fingerprint")
     if not fo or not fn:
         return {"same": None, "old": (fo or {}).get("hash"), "new": (fn or {}).get("hash"), "notes": _machine.diff(fo, fn)}
-    same = fo.get("hash") == fn.get("hash")
-    return {"same": same, "old": fo.get("hash"), "new": fn.get("hash"), "notes": [] if same else _machine.diff(fo, fn)}
+    ho, hn = _machine.fingerprint_hash(fo), _machine.fingerprint_hash(fn)
+    same = ho == hn
+    return {"same": same, "old": ho, "new": hn, "notes": [] if same else _machine.diff(fo, fn)}
 
 
 # 輸入類型 → 學習系統的輸入分組（docs/design/learning-system.md 1.2）。題目自己記了 groups 就用它（評測站之後會記）；
@@ -1046,8 +1088,9 @@ def main_cli(argv: list[str], say: Callable[[str], None]) -> int:
     ap.add_argument("--config", type=Path, help="設定覆寫檔（例如自動調參的 override.toml，或換 OCR 模型的設定）")
     ap.add_argument("--work", type=Path, help="保留中間產物的目錄（預設用暫存目錄、跑完刪掉）")
     ap.add_argument("--fixtures", type=Path, help="tests/fixtures 的位置（預設是原始碼目錄裡的）")
+    ap.add_argument("--models", type=Path, help="用這份模型清單（active.json 格式）考試；預設不用任何模型（不讀 MORTISE_MODELS）")
     a = ap.parse_args(argv)
-    card = run_scorecard(a.out, "quick" if a.quick else "full", a.seed, a.jobs, a.config, a.work, a.fixtures, say=say)
+    card = run_scorecard(a.out, "quick" if a.quick else "full", a.seed, a.jobs, a.config, a.work, a.fixtures, say=say, models_path=a.models)
     h = card["headline"]
     print(f"引擎 {card['engine']['name']}（{card['engine']['version']}）：{len(card['evaluations'])} 題、{card['wall_seconds']:.0f} 秒、錯誤 {len(card['errors'])} 筆")
     for k, v in h.items():

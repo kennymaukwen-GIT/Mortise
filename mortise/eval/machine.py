@@ -10,10 +10,11 @@
   - Python 版本、會影響數值的套件版本（numpy、scipy、onnxruntime、opencv 等）、numpy 用的 BLAS
   - LibreOffice 版本（沒有就記 None）
   - 本機字型清單的雜湊與字型數（只有雜湊：路徑與字型名稱都不寫進成績單）
-沒有放進來的：引擎版本裡已經有的東西（-ocr、-uv：換文字辨識模型是「引擎變了」，不是「機器變了」，
-放進來會讓換模型的比較變成「不可比」）；作業系統核心版本（容器重開就可能變，又不影響數值）。
+沒有算進雜湊的：引擎版本裡已經有的東西（-ocr、-uv：換文字辨識模型是「引擎變了」，不是「機器變了」，
+算進來會讓換模型的比較變成「不可比」）。成績單照規格在指紋旁邊另記 "ocr"、"uv" 兩欄（scorecard.run_scorecard 加的），
+只供查看，不參與比對。作業系統核心版本也不記（容器重開就可能變，又不影響數值）。
 
-hash 是上面所有欄位的 SHA-256 前 12 碼；只要任何一項不同，就當成另一台機器。
+hash 是 _HASHED 這些欄位的 SHA-256 前 12 碼；只要任何一項不同，就當成另一台機器。
 """
 
 from __future__ import annotations
@@ -196,7 +197,8 @@ def fingerprint_hash(fp: dict[str, Any]) -> str:
 
 
 _LABELS = {"system": "作業系統", "arch": "處理器架構", "os": "作業系統版本", "libc": "C 函式庫", "cpu": "處理器", "python": "Python",
-           "packages": "套件版本", "blas": "numpy 的 BLAS", "libreoffice": "LibreOffice", "fonts": "本機字型清單"}
+           "packages": "套件版本", "blas": "numpy 的 BLAS", "libreoffice": "LibreOffice", "fonts": "本機字型清單",
+           "ocr": "文字辨識模型", "uv": "攤平模型"}
 
 
 def diff(a: Optional[dict[str, Any]], b: Optional[dict[str, Any]]) -> list[str]:
@@ -222,8 +224,8 @@ def diff(a: Optional[dict[str, Any]], b: Optional[dict[str, Any]]) -> list[str]:
             cb = (vb or {}).get("count") if isinstance(vb, dict) else None
             out.append(f"本機字型清單不同（{ca} 個 → {cb} 個；只比雜湊，不列名稱）")
         else:
-            out.append(f"{_LABELS[k]}：{va or '沒有'} → {vb or '沒有'}")
-    if not out and a.get("hash") != b.get("hash"):
+            out.append(f"{_LABELS.get(k, k)}：{va or '沒有'} → {vb or '沒有'}")
+    if not out and fingerprint_hash(a) != fingerprint_hash(b):
         out.append("指紋的雜湊不同（欄位看起來一樣，可能是指紋格式不同）")
     return out
 

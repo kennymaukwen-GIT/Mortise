@@ -1,4 +1,8 @@
 // UI strings. English follows the mockup; Traditional Chinese is the alternative.
+// 學習系統的新文字放在兩個字典檔（learn.ts：學習紀錄頁、通知；collect.ts：我的檔案、動作列、同意開關），在這裡展開併入。
+import { collectEn, collectZh } from "./collect";
+import { learnEn, learnZh } from "./learn";
+
 export const en = {
   "app.title": "Mortise — document decompiler",
   "brand": "MORTISE",
@@ -17,8 +21,8 @@ export const en = {
   "account.soon": "Accounts are coming soon",
   "account.soonDetail": "Until then, your settings and recent jobs are kept only in this browser.",
   "account.language": "Language",
-  "account.training": "Help improve recognition with my files",
-  "account.trainingHint": "When on, files you convert from now on may be kept to improve recognition.",
+  "account.training": "Keep a copy of the original",
+  "account.trainingHint": "When on, files you upload from now on are also kept as a copy (with their names) on this computer, so later versions can be tested on them again; kept for up to 365 days.",
   "account.recent": "Recent jobs in this browser",
   "account.recentEmpty": "No jobs yet.",
   "account.open": "Open",
@@ -411,6 +415,9 @@ export const en = {
 
   "lang.en": "English",
   "lang.zh": "繁體中文",
+
+  ...learnEn,
+  ...collectEn,
 } as const;
 
 export type MessageKey = keyof typeof en;
@@ -434,8 +441,8 @@ export const zhHant: Record<MessageKey, string> = {
   "account.soon": "帳號功能即將推出",
   "account.soonDetail": "在那之前，你的設定與最近的工作只存在這個瀏覽器裡。",
   "account.language": "介面語言",
-  "account.training": "用我的檔案幫忙改善辨識",
-  "account.trainingHint": "開啟後，之後轉換的檔案可能會被保留，用來改善辨識。",
+  "account.training": "保留原檔副本",
+  "account.trainingHint": "開啟後，之後上傳的檔案會在這台電腦另外存一份原檔（連同檔名），供日後新版本重新測試；最多保留 365 天。",
   "account.recent": "這個瀏覽器最近的工作",
   "account.recentEmpty": "還沒有工作。",
   "account.open": "開啟",
@@ -828,6 +835,9 @@ export const zhHant: Record<MessageKey, string> = {
 
   "lang.en": "English",
   "lang.zh": "繁體中文",
+
+  ...learnZh,
+  ...collectZh,
 };
 
 export const DICTS: Record<Lang, Record<MessageKey, string>> = { en, "zh-Hant": zhHant };

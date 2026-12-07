@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import * as api from "./api/client";
-import type { FormatInfo, PageSizePreset } from "./api/types";
+import { fetchLearnStatus, type LearnStatus } from "./api/learn";
+import type { FormatInfo, LearnedModel, PageSizePreset } from "./api/types";
+import "./App.css";
 import { AccountMenu } from "./components/AccountMenu";
+import { ConsentSwitches } from "./components/ConsentSwitches";
 import { FileMenu } from "./components/FileMenu";
 import { Logo } from "./components/Icons";
+import { LearnPage } from "./components/LearnPage";
+import { MyFiles } from "./components/MyFiles";
+import { NoticeBanner } from "./components/NoticeBanner";
 import { SettingsCard } from "./components/SettingsCard";
 import { Stage } from "./components/Stage";
 import type { Lang } from "./i18n/dict";
@@ -19,6 +25,10 @@ import { useFeedback } from "./state/useFeedback";
 
 const FALLBACK_FORMATS: FormatInfo[] = Object.entries(FORMAT_LABELS_EN).map(([format, label_en]) => ({ format, label: label_en, label_en, available: false }));
 
+/** 蓋在整個畫面上的一頁（只有擁有者打得開）。 */
+type Page = "learn" | "files";
+const CONSENT_STORAGE_KEYS = [storage.KEY_TRAINING, storage.KEY_CONSENT_LEARN, storage.KEY_CONSENT_CLOUD];
+
 function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
   const { t } = useI18n();
   const [state, dispatch] = useReducer(reducer, initialState);
@@ -27,7 +37,15 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
   const [formats, setFormats] = useState<FormatInfo[] | null>(null);
   const [formatsError, setFormatsError] = useState<string | null>(null);
   const [presets, setPresets] = useState<PageSizePreset[]>(FALLBACK_PAGE_SIZES);
-  const [allowTraining, setAllowTraining] = useState(storage.loadAllowTraining);
+  // 是不是這台電腦的擁有者（GET /api/learn/status）。問到之前、或問不到，都當作「不是」：三個同意開關全關、看不到擁有者的入口。
+  const [learn, setLearn] = useState<LearnStatus>({ owner: false });
+  const owner = learn.owner === true;
+  const [storedConsent, setStoredConsent] = useState(storage.loadConsent);
+  const consent = useMemo(() => storage.resolveConsent(owner, learn.consent_defaults, storedConsent), [owner, learn.consent_defaults, storedConsent]);
+  const [page, setPage] = useState<Page | null>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const pageReturn = useRef<HTMLElement | null>(null);
+  const [learned, setLearned] = useState<{ jobId: string; models: LearnedModel[] } | null>(null);
   const [recent, setRecent] = useState<RecentJob[]>(storage.loadRecent);
   const [toast, setToast] = useState<string | null>(null);
   const [hasLibreOffice, setHasLibreOffice] = useState(false);
@@ -67,6 +85,17 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    const ac = new AbortController();
+    void (async () => {
+      let s = await fetchLearnStatus(ac.signal);
+      // 用 Vite 開發伺服器時 index.html 不是 FastAPI 給的，擁有者 cookie 在第一次問狀態時才發：不是擁有者就再問一次。
+      if (!s.owner && !ac.signal.aborted) s = await fetchLearnStatus(ac.signal);
+      if (!ac.signal.aborted) setLearn(s);
+    })();
+    return () => ac.abort();
+  }, []);
+
   const notify = useCallback((text: string) => setToast(text), []);
   useEffect(() => {
     if (!toast) return;
@@ -89,7 +118,7 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === null || e.key === storage.KEY_RECENT) setRecent(storage.loadRecent());
-      if (e.key === null || e.key === storage.KEY_TRAINING) setAllowTraining(storage.loadAllowTraining());
+      if (e.key === null || CONSENT_STORAGE_KEYS.includes(e.key)) setStoredConsent(storage.loadConsent());
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
@@ -114,7 +143,8 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
     (format: string, reason: string) => setToast(t("card.addFailed", { format: formatName(format, formats, lang), msg: reason })),
     [t, formats, lang],
   );
-  const ctl = useController(state, dispatch, { maxMb, accepted, presets, formats: formats ?? [], allowTraining, onRecent, onRecentRemoved, notify, onPrepared, onAddFailed });
+  const onConsentChanged = useCallback(() => setStoredConsent(storage.loadConsent()), []);
+  const ctl = useController(state, dispatch, { maxMb, accepted, presets, formats: formats ?? [], consent, onConsentChanged, onRecent, onRecentRemoved, notify, onPrepared, onAddFailed });
   const feedback = useFeedback(state.jobId, state.phase === "done", state.resultVersion);
   const exportFeedback = useCallback(async () => {
     const id = state.jobId;
@@ -162,6 +192,42 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
     };
   }, []);
 
+  // 擁有者看的工作用了哪些學出來的模型（動作列的「改回規則」要用）：處理完、或重跑完都再問一次。
+  const done = state.phase === "done";
+  useEffect(() => {
+    const id = state.jobId;
+    if (!owner || !id || !done) return;
+    let alive = true;
+    api
+      .getJob(id)
+      .then((st) => alive && setLearned({ jobId: id, models: Array.isArray(st.learned_models) ? st.learned_models : [] }))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [owner, state.jobId, done, state.resultVersion]);
+  const learnedModels = learned && learned.jobId === state.jobId ? learned.models : [];
+
+  // 學習紀錄、我的檔案：蓋在整個畫面上；Esc 或「關閉」回到原本的畫面，焦點回到打開它的按鈕。
+  const openPage = useCallback((p: Page) => {
+    pageReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPage(p);
+  }, []);
+  const closePage = useCallback(() => {
+    setPage(null);
+    const back = pageReturn.current;
+    requestAnimationFrame(() => back?.focus());
+  }, []);
+  useEffect(() => {
+    if (page) pageRef.current?.focus();
+  }, [page]);
+  const onPageKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      closePage();
+    }
+  };
+
   const pickFile = () => fileInput.current?.click();
   const takePhoto = () => cameraInput.current?.click();
   const fileName = state.file?.name ?? state.jobFilename;
@@ -200,11 +266,11 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
           <AccountMenu
             lang={lang}
             onLang={setLang}
-            allowTraining={allowTraining}
-            onAllowTraining={(v) => {
-              setAllowTraining(v);
-              storage.saveAllowTraining(v);
-            }}
+            allowTraining={consent.keep_copy}
+            onAllowTraining={(v) => ctl.changeConsent({ ...consent, keep_copy: v })}
+            owner={owner}
+            onOpenLearn={() => openPage("learn")}
+            onOpenMyFiles={() => openPage("files")}
             recent={recent}
             currentJobId={state.jobId}
             onOpenJob={(j) => void ctl.openJob(j)}
@@ -243,7 +309,10 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
         />
       </header>
 
+      <NoticeBanner owner={owner} onOpenLearn={() => openPage("learn")} />
+
       <main className="main">
+        <div className="stage-col">
         <Stage
           state={state}
           dispatch={dispatch}
@@ -258,7 +327,14 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
           onRetry={() => void ctl.retry()}
           onCorrect={ctl.correct}
           feedback={feedback}
+          onStartOver={ctl.startOver}
+          onDeleteJob={() => void ctl.deleteFromServer()}
+          onRestarted={() => void ctl.correct([], async () => true)}
+          owner={owner}
+          learnedModels={learnedModels}
+          uploadExtras={<ConsentSwitches value={consent} onChange={ctl.changeConsent} owner={owner} />}
         />
+        </div>
         <SettingsCard
           state={state}
           dispatch={dispatch}
@@ -275,6 +351,24 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
       <div className="toast-region" aria-live="polite">
         {toastText && <div className="toast">{toastText}</div>}
       </div>
+
+      {page && owner && (
+        <div className="page-overlay" ref={pageRef} tabIndex={-1} onKeyDown={onPageKey} data-testid="page-overlay">
+          {page === "learn" ? (
+            <LearnPage onClose={closePage} />
+          ) : (
+            <MyFiles
+              onClose={closePage}
+              currentJobId={state.jobId}
+              onOpenJob={(jobId) => {
+                closePage();
+                const known = storage.loadRecent().find((j) => j.jobId === jobId);
+                void ctl.openJob(known ?? { jobId, filename: jobId, format: "", createdAt: Date.now() });
+              }}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }

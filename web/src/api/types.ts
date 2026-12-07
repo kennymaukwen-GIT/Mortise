@@ -72,6 +72,32 @@ export interface JobStatus {
   outputs?: OutputFormatId[];
   /** Added formats that could not be made → plain reason (Traditional Chinese). */
   output_errors?: Record<string, string>;
+  /** 上傳時的三個同意開關（規格 3.5；舊伺服器沒有這一欄）。 */
+  consent?: JobConsent;
+  /** 誰上傳的：這台電腦的擁有者，或區網上的其他裝置。 */
+  origin?: "owner" | "lan";
+  /** 這份工作用到的學出來的模型（只列這份文件裡有的頁面分組；沒有就是空的）。 */
+  learned_models?: LearnedModel[];
+}
+
+/** 三個同意開關（規格 3.5）：拿去學、保留原檔副本（就是舊的 allow_training）、讓 Claude 看裁切小圖。 */
+export interface ConsentValue {
+  learn: boolean;
+  keep_copy: boolean;
+  cloud: boolean;
+}
+
+/** 寫在 job.json 的同意紀錄：三個開關、記下的時間、誰上傳的。 */
+export interface JobConsent extends ConsentValue {
+  at: string | null;
+  origin: "owner" | "lan";
+}
+
+/** 一個學出來的模型：哪個判斷點、哪個輸入分組、模型 id。 */
+export interface LearnedModel {
+  slot: string;
+  group: string;
+  model: string;
 }
 
 /** GET /api/lan: the address phones on the same Wi-Fi can open (only when started with `python -m mortise serve --lan`). */
@@ -398,5 +424,10 @@ export interface CreateJobInput {
   target_width?: number;
   target_height?: number;
   target_unit?: "mm" | "cm" | "in" | "pt";
+  /** 舊欄位：等於「保留原檔副本」（舊伺服器只認這個）。 */
   allow_training?: boolean;
+  /** 三個同意開關；沒給的不送，由伺服器用預設值。 */
+  learn?: boolean;
+  keep_copy?: boolean;
+  cloud?: boolean;
 }

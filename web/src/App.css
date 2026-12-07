@@ -1,0 +1,108 @@
+/* App 這一層的版面（學習系統地基加的）：
+   - 舞台欄：有工作時，動作列（JobActions）在舞台上方；沒有工作時舞台跟以前一樣大。
+   - 學習紀錄、我的檔案：蓋在整個畫面上的一頁（不加路由，關掉就回到原本的畫面）。
+   - 帳號選單裡只有擁有者看得到的兩個入口。 */
+
+.stage-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+.stage-col > .stage {
+  flex: 1 1 auto;
+}
+
+/* ------------------------------------------------------------------ full-page views */
+
+.page-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  overflow-y: auto;
+  background: var(--c-bg);
+  color: var(--c-on-dark);
+  padding: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0) env(safe-area-inset-bottom, 0) env(safe-area-inset-left, 0);
+}
+.page-overlay:focus {
+  outline: none;
+}
+.page-panel {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 16px var(--pad-right) 40px var(--pad-left);
+}
+.page-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  margin-bottom: 18px;
+}
+.page-panel__title {
+  font-size: 26px;
+  font-weight: 600;
+}
+.page-panel__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 16px;
+  border: 2px solid var(--c-line);
+  border-radius: 12px;
+  background: #000;
+  color: #fff;
+  font-weight: 600;
+}
+.page-panel__close:hover {
+  background: var(--c-hover-dark);
+}
+.page-panel__empty {
+  padding: 28px 24px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.35);
+  border-radius: 20px;
+  font-size: 17px;
+  line-height: 1.5;
+}
+.page-panel__note {
+  margin-top: 16px;
+  max-width: 680px;
+  color: var(--c-muted-dark);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* ------------------------------------------------------------------ account menu: owner entries */
+
+.acct-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.acct-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1.5px solid #fff;
+  border-radius: 12px;
+  background: #000;
+  color: #fff;
+  font-size: var(--fs-body);
+  font-weight: 600;
+  text-align: left;
+}
+.acct-entry:hover {
+  background: var(--c-hover-dark);
+}
+.acct-entry svg {
+  flex: none;
+}

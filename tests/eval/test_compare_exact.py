@@ -156,6 +156,23 @@ def test_machine_fingerprint_differs_exit_3(tmp_path):
     assert S.compare(old, a)["machine"]["same"] is None
 
 
+def test_machine_hash_is_recomputed_from_recorded_fields(tmp_path, monkeypatch):
+    """比的是「用記下的欄位重算」的雜湊：存的 hash 過時或算法改了，已存的基準照新規則比，不用重跑。"""
+    a = _card(BASE, {**_fp(), "ocr": "bbb248", "uv": "uv753d"})
+    b = copy.deepcopy(a)
+    b["machine"]["fingerprint"]["hash"] = "000000000000"  # 存的 hash 不同、欄位相同 → 同一台機器
+    assert _cli(tmp_path, a, b, "--exact") == 0
+    # -ocr、-uv 目前只記不比（換文字辨識模型是引擎變了，不是機器變了）
+    c = copy.deepcopy(a)
+    c["machine"]["fingerprint"]["ocr"] = "ccc111"
+    assert _cli(tmp_path, a, c, "--exact") == 0
+    # 若決定把它們算進雜湊（規格 3.1 的字面），只要改 _HASHED；已存的成績單有記這兩欄，立刻照新規則比
+    monkeypatch.setattr(MACH, "_HASHED", MACH._HASHED + ("ocr", "uv"))
+    assert _cli(tmp_path, a, b, "--exact") == 0
+    assert _cli(tmp_path, a, c, "--exact") == 3
+    assert any("文字辨識模型" in n for n in S.compare(a, c)["machine"]["notes"])
+
+
 def test_real_fingerprint_has_no_host_or_user_names():
     fp = MACH.fingerprint(refresh=True, libreoffice=lambda: "LibreOffice 測試")
     assert fp["hash"] == MACH.fingerprint_hash(fp) and len(fp["hash"]) == 12
@@ -246,10 +263,69 @@ def test_scorecard_header_records_machine_and_pipeline_ai(tmp_path, monkeypatch)
     data = json.loads(Path(card["_paths"]["json"]).read_text(encoding="utf-8"))
     assert data["machine"]["fingerprint"]["hash"] == card["machine"]["fingerprint"]["hash"]
     md = Path(card["_paths"]["md"]).read_text(encoding="utf-8")
-    assert "MORTISE_PIPELINE_AI=off" in md and "指紋 `" in md
+    assert "MORTISE_PIPELINE_AI=off" in md and "指紋 `" in md and "沒有（全部用規則）" in md
+    # 表頭另記 -ocr、-uv（只供查看，不算進機器指紋的雜湊）；預設不用任何模型
+    fp = card["machine"]["fingerprint"]
+    assert fp["ocr"] == card["engine"]["components"]["ocr"]["hash"][:6] and fp["uv"] == card["engine"]["components"]["uvdoc"]["tag"]
+    assert MACH.fingerprint_hash(fp) == fp["hash"]
+    assert card["models"] == {"fingerprint": "", "active": []}
     monkeypatch.setenv("MORTISE_PIPELINE_AI", "replay")  # 環境已經設了就照它
     card = S.run_scorecard(tmp_path / "out2", "quick", jobs=1, items=[], outputs=["pdf"])
     assert card["ai"]["pipeline_ai"] == "replay" and os.environ["MORTISE_PIPELINE_AI"] == "replay"
+
+
+def test_models_flag_is_wired_with_lazy_import(tmp_path, monkeypatch):
+    """--models：給了才載入模型清單（mortise.decide 的 load_models_file），設定物件帶著模型組，成績單記判斷指紋與（判斷點、分組、模型 id）。
+    這裡用假的 mortise.decide.model 與假的 Config.load 驗接線（判斷點框架由另一個任務交付）。"""
+    import sys
+    import types
+
+    from mortise.config import Config
+
+    class FakeSet:
+        def __bool__(self):
+            return True
+
+        def entries(self):
+            return [("s5.bold", "screenshot", "s5.bold@0123abcd", "f" * 64, 0.8)]
+
+    fake_ms = FakeSet()
+    calls: dict = {}
+
+    def load_models_file(path, *, on_error=None):
+        calls["path"] = str(path)
+        on_error("s5.font", "photo", "sha256")  # 一項壞掉：略過並回報
+        return fake_ms
+
+    mod = types.ModuleType("mortise.decide.model")
+    mod.load_models_file = load_models_file
+    mod.fingerprint = lambda ms: "abcdef0123456789" if ms is fake_ms else ""
+    pkg = types.ModuleType("mortise.decide")
+    pkg.model = mod
+    monkeypatch.setitem(sys.modules, "mortise.decide", pkg)
+    monkeypatch.setitem(sys.modules, "mortise.decide.model", mod)
+    real_load = Config.load.__func__
+
+    def fake_load(cls, override=None, **kw):
+        cfg = real_load(cls, override)
+        if "models" in kw:
+            calls["models"] = kw["models"]
+            cfg.models = kw["models"]
+        return cfg
+
+    monkeypatch.setattr(Config, "load", classmethod(fake_load))
+    models = tmp_path / "active.json"
+    models.write_text("{}", encoding="utf-8")
+    card = S.run_scorecard(tmp_path / "out", "quick", jobs=1, items=[], outputs=["pdf"], models_path=models)
+    assert calls["path"] == str(models) and calls["models"] is fake_ms
+    assert card["models"] == {"fingerprint": "abcdef0123456789", "active": [["s5.bold", "screenshot", "s5.bold@0123abcd"]]}
+    assert any(e["where"] == "models" and "s5.font" in e["error"] for e in card["errors"])  # 載入失敗的項目要看得到
+    assert str(tmp_path) not in json.dumps(card["models"])  # 不記檔案路徑
+    assert "s5.bold／screenshot：s5.bold@0123abcd" in Path(card["_paths"]["md"]).read_text(encoding="utf-8")
+    # 沒給 --models：不碰模型清單
+    calls.clear()
+    card = S.run_scorecard(tmp_path / "out2", "quick", jobs=1, items=[], outputs=["pdf"])
+    assert calls == {} and card["models"] == {"fingerprint": "", "active": []}
 
 
 def test_eval_main_defaults_pipeline_ai_off(tmp_path, monkeypatch):

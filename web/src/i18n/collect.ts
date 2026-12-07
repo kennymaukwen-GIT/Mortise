@@ -1,0 +1,63 @@
+// 我的檔案、動作列、上傳時的同意開關的介面文字（規格第 7 節；前綴只用 myfiles.、jobbar.、qlbold.、editstyle.、consent.）。
+// 由 dict.ts 併進總字典。開關的說明文字與規格 3.5 的表一致。
+export const collectEn = {
+  "myfiles.menu": "My files",
+  "myfiles.title": "My files",
+  "myfiles.soon": "The list of every file on this computer is not ready yet. For now, open files from “Recent jobs in this browser” in the Account menu.",
+  "myfiles.close": "Close",
+
+  "jobbar.label": "File actions",
+  "jobbar.replace": "Another file",
+  "jobbar.restart": "Start over",
+  "jobbar.delete": "Delete",
+  "jobbar.useRules": "Back to rules",
+  "jobbar.deleteTitle": "Delete “{name}”?",
+  "jobbar.deleteBody": "The file, its outputs, the copy of the original, and the learning records taken from this file are all deleted. Anything already trained into a model cannot be taken out on its own; from the next training on, this file is not used. Time Machine backups are not deleted.",
+  "jobbar.deleteConfirm": "Delete",
+  "jobbar.cancel": "Cancel",
+  "jobbar.useRulesTitle": "Use the rules again for this file?",
+  "jobbar.useRulesBody": "This file stops using the models learned on this computer and is processed again from step 5 (settings). Your corrections are kept.",
+  "jobbar.useRulesConfirm": "Back to rules",
+  "jobbar.useRulesFailed": "Could not switch back to the rules: {msg}",
+
+  "consent.title": "How this file is used",
+  "consent.learn": "Use it to learn",
+  "consent.keepCopy": "Keep a copy of the original",
+  "consent.cloud": "Let Claude see small crops",
+  "consent.what": "What is “{name}”?",
+  "consent.learnHint": "Only numbers and IDs are recorded (for example “stroke width 0.14 in run 3; you changed it to bold”), never the text or pictures, and only on this computer. At night they are used to learn to make fewer of the same mistakes.",
+  "consent.keepCopyHint": "Keeps a copy of the original file (with its name) on this computer, so later versions can be tested on it again; kept for up to 365 days. Nothing is kept unless this is on.",
+  "consent.cloudHint": "When on, Claude looks at small crops of single lines to help judge bold text, and notes you write with a rating may be sent to Claude to be sorted. Only the crops and notes are sent, and what was sent cannot be taken back.",
+  "consent.aiNote": "When Claude is on for converting, page images are sent to Claude to judge layout and text; that does not depend on these switches. To keep everything on this computer, start Mortise with MORTISE_AI=off.",
+} as const;
+
+export const collectZh: Record<keyof typeof collectEn, string> = {
+  "myfiles.menu": "我的檔案",
+  "myfiles.title": "我的檔案",
+  "myfiles.soon": "這台電腦上所有檔案的清單還在做。目前請從帳號選單的「這個瀏覽器最近的工作」開啟。",
+  "myfiles.close": "關閉",
+
+  "jobbar.label": "這份檔案的動作",
+  "jobbar.replace": "換一份檔案",
+  "jobbar.restart": "重新開始",
+  "jobbar.delete": "刪除",
+  "jobbar.useRules": "改回規則",
+  "jobbar.deleteTitle": "要刪除「{name}」嗎？",
+  "jobbar.deleteBody": "檔案、輸出、原檔副本、以及從這份檔案記下的學習紀錄都會刪掉；已經訓練進模型的部分無法單獨抽掉，下一次訓練起不再使用；Time Machine 的備份不會被刪。",
+  "jobbar.deleteConfirm": "刪除",
+  "jobbar.cancel": "取消",
+  "jobbar.useRulesTitle": "這份檔案改回規則？",
+  "jobbar.useRulesBody": "這份檔案不再用這台電腦學出來的模型，從第 5 步（設定）重新處理；你做過的修改都會保留。",
+  "jobbar.useRulesConfirm": "改回規則",
+  "jobbar.useRulesFailed": "沒有改成：{msg}",
+
+  "consent.title": "這份檔案怎麼被用",
+  "consent.learn": "拿去學",
+  "consent.keepCopy": "保留原檔副本",
+  "consent.cloud": "讓 Claude 看裁切小圖",
+  "consent.what": "「{name}」是什麼？",
+  "consent.learnHint": "只記數字與編號（例如「第 3 段字的筆畫粗細 0.14、你把它改成粗體」），不記字、不記圖，只存在這台電腦。夜裡用來學著少犯同樣的錯。",
+  "consent.keepCopyHint": "在這台電腦另外存一份原檔（連同檔名），供日後新版本重新測試；最多保留 365 天。要開才會存。",
+  "consent.cloudHint": "開了，Claude 會看一行字的裁切小圖，幫忙判斷是不是粗體；你寫的評分留言也可能送給 Claude 分類。只有小圖與留言會送出，送出去的收不回來。",
+  "consent.aiNote": "轉檔本身開著 Claude 時，會把頁面圖送給 Claude 判斷版面與文字，這跟上面的開關無關。想要任何東西都不離開這台電腦：啟動前設定 MORTISE_AI=off。",
+};

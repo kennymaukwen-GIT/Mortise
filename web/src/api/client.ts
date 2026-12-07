@@ -95,7 +95,13 @@ export function buildJobForm(input: CreateJobInput): FormData {
     fd.append("target_height", String(input.target_height));
     fd.append("target_unit", input.target_unit ?? "mm");
   }
-  fd.append("allow_training", input.allow_training ? "true" : "false");
+  // 三個同意開關（規格 3.5）：有值才送，沒送的由伺服器用預設。舊欄位 allow_training 就是「保留原檔副本」，
+  // 照樣送，舊伺服器才看得懂。
+  for (const k of ["learn", "keep_copy", "cloud"] as const) {
+    const v = input[k];
+    if (typeof v === "boolean") fd.append(k, v ? "true" : "false");
+  }
+  fd.append("allow_training", (input.keep_copy ?? input.allow_training) ? "true" : "false");
   return fd;
 }
 

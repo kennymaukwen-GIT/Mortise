@@ -1,0 +1,121 @@
+/* 上傳區下方的三個同意開關（ConsentSwitches.tsx）。整列都可以按（至少 44 像素高），旁邊一個「?」打開說明。 */
+
+.consent {
+  width: min(400px, 100%);
+  margin-top: 6px;
+  text-align: left;
+}
+.consent__title {
+  margin: 0 0 4px;
+  color: var(--c-muted-dark, #a9acb0);
+  font-size: var(--fs-small, 13px);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.consent__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.consent__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.consent__switch {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 4px 0 0;
+  border: 0;
+  background: none;
+  color: #fff;
+  text-align: left;
+  font-size: var(--fs-body, 15px);
+  font-weight: 600;
+}
+.consent__switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.consent__label {
+  min-width: 0;
+}
+.consent__track {
+  flex: none;
+  position: relative;
+  width: 46px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1.5px solid #fff;
+  background: #000;
+  transition: background 0.15s;
+}
+.consent__knob {
+  position: absolute;
+  top: 2.5px;
+  left: 2.5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+}
+.consent__switch[aria-checked="true"] .consent__track {
+  background: #fff;
+}
+.consent__switch[aria-checked="true"] .consent__knob {
+  background: #000;
+  transform: translateX(20px);
+}
+.consent__what {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--c-muted-dark, #a9acb0);
+  font-size: 15px;
+  font-weight: 700;
+  position: relative;
+}
+/* 看得到的小圓圈；可以按的範圍是整個 44 × 44。 */
+.consent__what::after {
+  content: "";
+  position: absolute;
+  inset: 10px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+.consent__what:hover,
+.consent__what[aria-expanded="true"] {
+  color: #fff;
+}
+.consent__hint {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e4e6;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.consent__hint[hidden] {
+  display: none;
+}
+.consent__note {
+  margin-top: 6px;
+  color: var(--c-muted-dark, #a9acb0);
+  font-size: 12px;
+  line-height: 1.4;
+}
