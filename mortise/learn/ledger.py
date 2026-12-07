@@ -56,7 +56,7 @@ def _prepare(kind: str, row: dict) -> dict:
 
 def _write_rows(path: Path, chunks: list[bytes]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         size = os.fstat(fd).st_size
         data = b"".join(chunks)

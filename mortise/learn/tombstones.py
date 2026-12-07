@@ -81,7 +81,7 @@ def _append(row: dict, root: paths.Root) -> None:
     f = paths.tombstones_file(root)
     f.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(f, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         _ensure_newline(fd)
         os.write(fd, data)
