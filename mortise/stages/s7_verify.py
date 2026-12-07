@@ -146,7 +146,7 @@ def anchor_width_pt(spec: PageSpec | None, cfg: Config | None = None) -> Optiona
         （審查實測：以前改成「影像一律當 96 dpi」，300 dpi 的掃描在原尺寸就被換了一把尺，⑦ 0.788 → 0.758）。
       - 使用者把頁面改大改小時，基準不變：畫出來的像素數、換成像素的容許差都和沒改時一樣，分數不跟著頁面大小跳。
     依序找：
-      1. PageSpec.estimated_width_pt（②把自己推定的值記下來時；目前②還沒有這個欄位，已請②加）。
+      1. PageSpec.estimated_width_pt（②自己推定的頁寬；2026-12 起②都會記，舊的產物沒有）。
       2. 頁寬不是使用者填的（page_width_pt 的來源不是 USER）：目前的頁寬就是②推定的。
       3. 從 PDF 畫出來的頁面（quad_method 是 pdf_box）：PDF 頁框的寬（source_corners 是 PDF 的 pt），②推定的就是它。
       4. 使用者改過尺寸的影像（照片、截圖，或上傳時就填了尺寸）：②推定的值沒有留下來，改用「工作影像當 assumed_image_dpi（96）」

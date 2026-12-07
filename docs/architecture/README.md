@@ -101,6 +101,8 @@
    另有 size_confirm、size_confirm_reason、size_choices（按鈕：名稱、寬高 pt、信心值，第一個是預選）、size_cues（尺度線索的數字摘要；
    不採用的掃描 dpi 記在 dpi_rejected）；
    `GET /pages` 交出前三個。設定：`[page] size_use_scale_cues`、`size_focus_apple`（Apple MakerNote 的對焦距離，語意未確定，預設關）、`size_keep_image_rel`。
+   另有 estimated_width_pt：②自己推定的頁寬（沒有使用者尺寸時會用的那個），使用者改尺寸也不變；⑤的字級吸附與⑦的渲染解析度、容許差以它為尺度的基準
+   （見⑦的「頁面大小不影響分數」）。
 8. 快取鍵包含 `[page_sizes]`（改規格表會重算②）。照片與截圖的③快取鍵（`s2_page.geometry_key`）用工作影像的雜湊與像素寬高，不含頁面長寬比（③只讀像素）。
 
 | — | 找不到頁面邊緣時由大型 AI 指出大概區域 | 大型 AI | 規劃 |
@@ -184,6 +186,7 @@
 | s7.propose | 開修正單：斷行不一致 → 調整框寬；位置偏移 → 平移；沒進步就退回上一版，最多 N 輪 | 演算法 | 完成 |
 | s7.neutral | 7A 中性驗證：用自家確定性渲染（ai_pdf）比對，檢查③④⑤ | 演算法 | 完成 |
 | s7.score | 各格式分數（存在 FidelityReport.format_scores）與整體分數（最差的格式為準）；③影像辨識失敗、整頁改以圖片輸出的頁面分數上限 0.3，notes 最前面寫明 | 演算法 | 完成 |
+| s7.scale | 頁面大小不影響分數（2026-12）：比對用的渲染解析度與 pt 容許差以「基準頁寬」換算（`anchor_width_pt`：②推定的頁寬；沒改尺寸時就是目前頁寬，與以前完全相同），使用者把頁面改大改小時畫出的像素數不變；改過尺寸的大照片每種格式最多畫 400 萬像素（`[verify] anchor_max_pixels`）。⑤的字級吸附最多改 0.25%、在基準頁寬的尺度吸附；Word 半點字級的差用字距補回、斷行安全寬度以原圖的斷行為準。合成資料：頁面 0.8～1.3 倍時 18 份輸入有 13 份各格式分數差 ≤ 0.02（剩下的主因是逐行比對的「找到／錯位」硬門檻，見 `verify/lines.py`） | 演算法 | 完成（照片仍有門檻跳動） |
 | — | 差異歸因由 AI 在原因清單中選；PowerPoint 增益集取得真引擎影像 | 大型 AI | 規劃 |
 
 ## 四、平台與橫向元件
@@ -198,6 +201,7 @@
 | 一份工作加輸出格式（`POST /api/jobs/{id}/outputs`：只跑⑥⑦，四角與修正保留；正在跑時排在後面、狀態不倒退；失敗的工作回 409） | `mortise/api/jobs.py`（JobPipeline） | 完成（待執行器原生支援） |
 | ③同時只算一份（FreeType 字型物件不能多執行緒共用，兩份照片同時跑會當機） | `mortise/api/jobs.py` 的 `_RECOGNIZE_LOCK` | 完成（暫時做法：應改在 fontlib 加鎖） |
 | 保留期限（預設 30 天自動刪除） | `mortise/api/jobs.py` | 完成 |
+| 快速檢查（快速標註：結果畫面挑 20 個最沒把握的地方，左滑右滑判斷對錯、可改字；答案變成校準與 OCR 訓練資料，抽題方式記下來給 `calibrate` 加權；②重跑後修正依位置與原字重新對位） | `mortise/api/labeling.py`、`web/src/components/QuickLabel.tsx`；說明在 `docs/labeling.md` | 完成 |
 | AI 調度器（供應商轉接、編號標記圖、結構化回答、合法性檢查、快取、額度） | `mortise/ai/` | 完成 |
 | 評測與回饋（合成干擾、指標、批次評測、回饋存取、信心值校準、自動調參） | `mortise/eval/` | 完成 |
 | 帳號、計費與額度 | — | 規劃 |

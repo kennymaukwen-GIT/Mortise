@@ -64,6 +64,11 @@ class PageSpec(Model):
     size_confirm_reason: str = ""  # same_shape（長寬比相同的尺寸有好幾個，大小量不出來）、low_confidence（信心值低）；不必確認時為空字串
     size_choices: list[dict] = []  # 給介面的按鈕（名稱、寬 pt、高 pt、信心值；第一個是預選）：同家族有兩個以上時就是同家族的尺寸
     size_cues: dict = {}  # 尺度線索的摘要（recognition/scale_cues.ScaleCues.summary()：內文字高佔頁寬的比例、邊界、對焦距離等；只有數字）
+    # ---- ②自己推定的頁寬（2026-12 尺度不變性追加）----
+    # 沒有使用者尺寸時②會用的頁寬（pt）；使用者改了尺寸也不變（照片：同一組四角、不看使用者尺寸時的決定；PDF：頁框的寬）。
+    # ⑤的字級吸附與⑦的渲染解析度、容許差以它為尺度的基準（s7_verify.anchor_width_pt）：使用者只是「確認」預選的尺寸，
+    # 或把頁面改大改小時，比對用的尺不跟著變。舊的產物沒有這個欄位（None），⑤⑦照舊的規則推算。
+    estimated_width_pt: Optional[float] = None
 
     @property
     def page_height_pt(self) -> float:

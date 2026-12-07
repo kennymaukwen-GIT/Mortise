@@ -31,6 +31,12 @@
     GET  /api/jobs/{id}/feedback             這份工作已送出的回饋、修正單數量、是否同意用於改善辨識（feedback_api.py）
     GET  /api/jobs/{id}/feedback/export      下載回饋包（zip：原始檔、回饋、還原度報告、白話說明；feedback_api.py）
     GET  /api/engine                         引擎版本、組成、最新成績單摘要（feedback_api.py）
+    GET  /api/jobs/{id}/label-queue          快速檢查的題目（最沒把握的地方＋分層隨機抽的；labeling.py，說明在 docs/labeling.md）
+    GET  /api/jobs/{id}/pages/{n}/crop       快速檢查的裁切圖（原圖上的那一小塊）
+    GET  /api/jobs/{id}/labels               快速檢查的答案摘要（對、錯、改字、待套用；校正提示只算同意的工作）
+    POST /api/jobs/{id}/labels               送出快速檢查的答案（可批次；同一筆重送不重複）
+    POST /api/jobs/{id}/labels/undo          復原一筆答案
+    POST /api/jobs/{id}/labels/apply         套用快速檢查改好的字（一次從③重跑；套用後鎖定）
     DELETE /api/jobs/{id}                    立即刪除這份工作的所有檔案
 
 網頁：

@@ -247,7 +247,7 @@ def test_big_photo_render_pixels_are_capped_after_a_resize():
 
 
 def test_anchor_prefers_the_page_estimate_when_recorded():
-    """②把自己推定的頁寬記在 PageSpec.estimated_width_pt 時（已請②加這個欄位），⑦以它為基準：使用者確認②預選的尺寸
+    """②把自己推定的頁寬記在 PageSpec.estimated_width_pt（s2_page.run 記下），⑦以它為基準：使用者確認②預選的尺寸
     （頁寬相同、只是來源變成使用者）時渲染解析度不變，分數不會只因按了「確認」就變；改成別的尺寸時像素數不變。"""
     cfg = Config.load()
     for k in (1.0, 1.3):

@@ -38,8 +38,9 @@ from ..tools import pdfium as pdf
 from ..tools.units import to_pt
 
 NAME = "s2"
-VERSION = "9"  # 7：照片的尺寸推斷（吸附標準規格、重新攤平成標準長寬比、EXIF 焦距）；8：只在量測誤差內吸附、四角不可靠不吸附、整張圖就是頁面時照它的長寬比；
+VERSION = "10"  # 7：照片的尺寸推斷（吸附標準規格、重新攤平成標準長寬比、EXIF 焦距）；8：只在量測誤差內吸附、四角不可靠不吸附、整張圖就是頁面時照它的長寬比；
 # 9：長寬比相同的尺寸一律請使用者確認（size_confirm、size_choices）、尺度線索（字的大小等）排預選、工作影像用家族的標準長寬比
+# 10：記下②自己推定的頁寬（estimated_width_pt，使用者改尺寸也不變；⑤⑦的尺度基準）
 
 
 def _png(im: Image.Image) -> bytes:
@@ -150,9 +151,12 @@ def run(doc: SourceDoc, page_index: int, cfg: Config, corrections: list[Correcti
             else:
                 notes.append("單張影像量不出實際大小，長寬比也不符合常見規格，請輸入實際尺寸。")
 
+    # ②自己推定的頁寬（不看使用者尺寸；PageSpec.estimated_width_pt，⑤⑦以它為尺度的基準）
+    estimated = float(file_width.value)
     if user is not None and size_dec is not None and size_dec.get("basis") == "user":
         width = by_user(float(size_dec["width_pt"]), w_step)  # 照片：工作影像已攤平成使用者填的長寬比（必要時寬高對調）
         notes.append(_size_note(size_dec, size_info or {}))
+        estimated = float(size_dec.get("auto_width_pt") or width.value)
     elif user is not None:
         uw, uh = to_pt(user.width, user.unit), to_pt(user.height, user.unit)
         if abs((uh / uw) / aspect - 1) > 0.02:
@@ -176,7 +180,7 @@ def run(doc: SourceDoc, page_index: int, cfg: Config, corrections: list[Correcti
         source_corners=[Point(x=x, y=y) for x, y in corners],
         aspect_ratio=aspect, source_to_page=matrix, rotation_applied=rotation, box_used=box_used,
         working_image=blob, working_image_size=image.size,
-        page_width_pt=width, effective_resolution=image.size[0] / width.value, notes=notes, **extra,
+        page_width_pt=width, effective_resolution=image.size[0] / width.value, notes=notes, estimated_width_pt=estimated, **extra,
     )
 
 
@@ -870,7 +874,8 @@ def _photo_size(info: dict, sizes: dict, user_wh: Optional[tuple[float, float]],
         table, _ = _photo_sizes(sizes, c)
         return {"snapped": False, "verdict": "user", "name": "", "user_name": _standard_name(uw, uh, table), "width_pt": uw, "height_pt": uh,
                 "aspect": ua, "confidence": 1.0, "basis": "user", "target_aspect": work if keep else ua, "keep_image": keep, "swapped": swapped,
-                "user_wh": tuple(user_wh), "mismatch": mismatch, "candidates": [], "reason": "使用者填的尺寸", "confirm": False}
+                "user_wh": tuple(user_wh), "mismatch": mismatch, "candidates": [], "reason": "使用者填的尺寸", "confirm": False,
+                "auto_width_pt": float(auto["width_pt"])}  # 沒有使用者尺寸時會用的頁寬（PageSpec.estimated_width_pt）
     cues = info.get("scale_cues")
     hints = {"aspect_error": info["sig_n"] * a, "aspect_error_wide": info["sig_w"] * a, "wide_weight": info["q"], "page_px": tuple(page_px),
              "allow_snap": bool(info.get("allow_snap", True)), "unsure_reason": info.get("unsure_reason", "")}
@@ -1009,11 +1014,11 @@ def _photo_size_unknown(pw: int, ph: int, user_wh: Optional[tuple[float, float]]
     """照片裡找不到紙（以整張圖為頁面，而且整張圖是相機的畫面、不是紙）：整張照片的長寬比跟紙無關，不拿來猜規格。
     使用者填了尺寸就用寬度（高度照整張圖的比例，備註寫明高度沒有採用、請拉四角），
     沒有就把長邊假設成 A4 的長邊（文件照片最常見），信心值很低。"""
-    if user_wh is not None:
-        return {"snapped": False, "verdict": "user", "name": "", "width_pt": user_wh[0], "height_pt": user_wh[0] * ph / pw, "aspect": ph / pw, "confidence": 1.0,
-                "basis": "user", "target_aspect": None, "user_wh": tuple(user_wh), "candidates": [], "reason": "使用者填的尺寸"}
     long_pt = 841.89
     w = long_pt if pw >= ph else long_pt * pw / ph
+    if user_wh is not None:
+        return {"snapped": False, "verdict": "user", "name": "", "width_pt": user_wh[0], "height_pt": user_wh[0] * ph / pw, "aspect": ph / pw, "confidence": 1.0,
+                "basis": "user", "target_aspect": None, "user_wh": tuple(user_wh), "candidates": [], "reason": "使用者填的尺寸", "auto_width_pt": w}
     return {"snapped": False, "verdict": "assumed", "name": "", "width_pt": w, "height_pt": w * ph / pw, "aspect": ph / pw, "confidence": 0.05,
             "basis": "assumed", "target_aspect": None, "candidates": [], "reason": "照片裡找不到紙的邊緣"}
 

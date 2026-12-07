@@ -66,6 +66,12 @@ describe("exif", () => {
     expect(back).toEqual({ ...facts, orientation: 1 });
   });
 
+  it("keeps the subject distance (a paper-size clue for step ②)", () => {
+    const withDistance: CameraExif = { ...facts, subjectDistance: [35, 100] };
+    const seg = buildExifSegment(withDistance);
+    expect(readCameraExif(jpeg(JFIF, seg))).toEqual({ ...withDistance, orientation: 1 });
+  });
+
   it("finds the EXIF block after other segments and reads big-endian files", () => {
     expect(readCameraExif(jpeg(JFIF, bigEndianExif()))).toEqual({ orientation: 6, make: "Acme", model: null, focalLength: null, focal35: 26, pixelX: null, pixelY: null });
   });

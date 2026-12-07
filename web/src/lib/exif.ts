@@ -3,9 +3,10 @@
 // When a big photo is shrunk in the browser (canvas → JPEG), the new file has no EXIF at all. The server uses:
 //   - Make / Model (step ①: "taken with a camera" — only a side clue, the picture itself decides),
 //   - FocalLengthIn35mmFilm and PixelXDimension / PixelYDimension (step ②: perspective from the known focal length;
-//     the pixel dimensions tell it whether the photo was cropped — only their ratio is compared, so a uniform shrink is fine).
+//     the pixel dimensions tell it whether the photo was cropped — only their ratio is compared, so a uniform shrink is fine),
+//   - SubjectDistance (step ②: how far the camera was focused, one clue for the paper size; a distance in metres, nothing personal).
 // Orientation is written as 1: the canvas already drew the picture upright.
-// Nothing else is copied (no location, no dates, no thumbnail).
+// Nothing else is copied (no location, no dates, no thumbnail, no maker notes).
 
 export interface CameraExif {
   orientation: number | null;
@@ -17,6 +18,8 @@ export interface CameraExif {
   focal35: number | null;
   pixelX: number | null;
   pixelY: number | null;
+  /** SubjectDistance (m), RATIONAL as written by the camera (0 = unknown, 0xFFFFFFFF/1 = infinity; the server ignores both). */
+  subjectDistance?: [number, number] | null;
 }
 
 const TAG = {
@@ -24,6 +27,7 @@ const TAG = {
   model: 272,
   orientation: 274,
   exifIfd: 34665,
+  subjectDistance: 37382,
   focalLength: 37386,
   pixelX: 40962,
   pixelY: 40963,
@@ -74,7 +78,15 @@ export function readCameraExif(buf: ArrayBuffer): CameraExif | null {
   const inside = (o: number, n: number) => o >= 0 && start + o + n <= end;
   if (!inside(2, 6) || u16(2) !== 42) return null;
 
-  const out: CameraExif = { orientation: null, make: null, model: null, focalLength: null, focal35: null, pixelX: null, pixelY: null };
+  const out: CameraExif = {
+    orientation: null,
+    make: null,
+    model: null,
+    focalLength: null,
+    focal35: null,
+    pixelX: null,
+    pixelY: null,
+  }; // subjectDistance: only set when the camera wrote it
   const readIfd = (ifd: number, visit: (tag: number, type: number, count: number, valueOff: number) => void) => {
     if (!inside(ifd, 2)) return;
     const n = u16(ifd);
@@ -115,6 +127,8 @@ export function readCameraExif(buf: ArrayBuffer): CameraExif | null {
         // Some programs write it as a DOUBLE: keep it as a rational with 3 decimals.
         const mm = view.getFloat64(start + o, le);
         if (Number.isFinite(mm) && mm > 0) out.focalLength = [Math.round(mm * 1000), 1000];
+      } else if (tag === TAG.subjectDistance && type === 5) {
+        out.subjectDistance = [u32(o), u32(o + 4)];
       } else if (tag === TAG.focal35) out.focal35 = int(type, o);
       else if (tag === TAG.pixelX) out.pixelX = int(type, o);
       else if (tag === TAG.pixelY) out.pixelY = int(type, o);
@@ -157,7 +171,7 @@ function le(n: number, size: 2 | 4): Uint8Array {
 /**
  * An "Exif" APP1 segment (marker included) with the camera facts and Orientation = 1.
  * Little-endian TIFF: IFD0 (Make, Model, Orientation, pointer to the Exif IFD) and the Exif IFD
- * (FocalLength, PixelXDimension, PixelYDimension, FocalLengthIn35mmFilm). Tags are written in ascending order.
+ * (SubjectDistance, FocalLength, PixelXDimension, PixelYDimension, FocalLengthIn35mmFilm). Tags are written in ascending order.
  */
 export function buildExifSegment(e: CameraExif): Uint8Array<ArrayBuffer> {
   const ifd0: Entry[] = [];
@@ -165,6 +179,12 @@ export function buildExifSegment(e: CameraExif): Uint8Array<ArrayBuffer> {
   if (e.model) ifd0.push({ tag: TAG.model, type: 2, count: e.model.length + 1, data: asciiBytes(e.model) });
   ifd0.push({ tag: TAG.orientation, type: 3, count: 1, data: le(1, 2) });
   const sub: Entry[] = [];
+  if (e.subjectDistance) {
+    const d = new Uint8Array(8);
+    d.set(le(e.subjectDistance[0], 4), 0);
+    d.set(le(e.subjectDistance[1], 4), 4);
+    sub.push({ tag: TAG.subjectDistance, type: 5, count: 1, data: d });
+  }
   if (e.focalLength) {
     const d = new Uint8Array(8);
     d.set(le(e.focalLength[0], 4), 0);

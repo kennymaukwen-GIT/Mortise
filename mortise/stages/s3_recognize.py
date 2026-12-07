@@ -72,7 +72,10 @@ def run(doc: SourceDoc, spec: PageSpec, cfg: Config, corrections: list[Correctio
 
 
 def _image_line(spec: PageSpec) -> ElementList:
-    page = Quad.from_rect(0.0, 0.0, 1.0, spec.aspect_ratio)
+    # 影像輸入的③快取鍵不含頁面長寬比（s2_page.geometry_key）：用工作影像本身的長寬比，同家族改選尺寸（A4 → A5）沿用快取時才一致
+    w, h = spec.working_image_size
+    aspect = h / w if spec.quad_method not in ("", "pdf_box") and w > 0 and h > 0 else spec.aspect_ratio
+    page = Quad.from_rect(0.0, 0.0, 1.0, aspect)
     image = ImageElement(
         id=make_element_id(spec.page_index, "img", page, spec.working_image.sha256[:12]), quad=page, z=0,
         image=spec.working_image, pixel_size=spec.working_image_size,

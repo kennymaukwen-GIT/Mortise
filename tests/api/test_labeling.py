@@ -543,7 +543,7 @@ def test_apply_then_locked(client, scan):
 def test_export_bundle_carries_labels(client, scan, tmp_path):
     """沒勾同意的工作：答案只能跟著匯出的回饋包走。add_job_labels 把快速檢查的答案併進匯出的回饋，回饋包寫出、讀回後
     標註資料筆數對得上（套用過的那一筆「錯＋改字」只算一筆修正）、重複併入不重複；
-    網頁「檔案」選單的匯出（GET /feedback/export）要 feedback_api.py 呼叫 add_job_labels 才會帶上（還沒接上時這一段標成預期失敗）。"""
+    網頁「檔案」選單的匯出（GET /feedback/export）也帶上（feedback_api.py 的 _job_feedback 呼叫 add_job_labels）。"""
     import zipfile
 
     from mortise.api import feedback_api
@@ -578,9 +578,8 @@ def test_export_bundle_carries_labels(client, scan, tmp_path):
         name = next(n for n in z.namelist() if n.endswith(".feedback.json"))
         data = json.loads(z.read(name).decode("utf-8"))
     got = [c for c in data.get("confirmations", []) if (c.get("sampling") or {}).get("source") == "quick_label"]
-    if not got:
-        pytest.xfail("網頁匯出的回饋包還沒帶快速檢查的答案：要在 mortise/api/feedback_api.py 的 _job_feedback 呼叫 feedback.add_job_labels(fb, pipe.dir)")
-    assert len(got) == s["right"]
+    flagged = [i for i in data.get("issues", []) if (i.get("sampling") or {}).get("source") == "quick_label"]
+    assert len(got) == s["right"] and len(flagged) == s["wrong"]  # feedback_api._job_feedback 呼叫 add_job_labels
 
 
 # ====================================================================== 同意的工作（原生 PDF：角色題）

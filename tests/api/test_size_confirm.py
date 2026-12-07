@@ -108,6 +108,14 @@ def test_size_correction_stops_asking_and_reuses_recognition(client, a_family_jo
     assert "start" in s2
     assert s3 and set(s3) == {"cached"}, s3
     assert before["width_pt"] != p["width_pt"]
+    # ②記下自己推定的頁寬（預選的 A4），使用者改成 A5 也不變：⑤⑦的尺度基準不跟著使用者的尺寸跳（s7_verify.anchor_width_pt）
+    from mortise.artifacts import PageSpec
+    from mortise.stages import s7_verify
+
+    spec = appmod.JOBS.pipeline(a_family_job).store.load("s2/page-001", PageSpec)
+    assert spec.page_width_pt.value == pytest.approx(148 * MM, abs=0.5)
+    assert spec.estimated_width_pt == pytest.approx(before["width_pt"], abs=0.5)
+    assert s7_verify.anchor_width_pt(spec) == pytest.approx(before["width_pt"], abs=0.5)
     print(f"尺寸改選到結果更新：{seconds:.2f} 秒")
 
 

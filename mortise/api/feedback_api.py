@@ -68,7 +68,7 @@ def _dataset_feedback(pipe, job_id: str) -> Optional[Path]:
 
 def _job_feedback(pipe, job_id: str):
     from ..artifacts import Correction
-    from ..eval.feedback import correction_snapshots, feedback_from_job, job_feedback_records
+    from ..eval.feedback import add_job_labels, correction_snapshots, feedback_from_job, job_feedback_records
 
     records = job_feedback_records(pipe.dir)
     sources = [pipe.dir / "feedback"]
@@ -81,7 +81,9 @@ def _job_feedback(pipe, job_id: str):
     created_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(created)) if isinstance(created, (int, float)) else ""
     filename = pipe.state.get("filename") or "upload"
     job = {"job_id": job_id, "filename": filename, "consented": bool(pipe.state.get("allow_training", False))}
-    return records, feedback_from_job(filename, records, corrections, snaps, job, _engine_brief(), created_iso, _resolver(pipe, records))
+    fb = feedback_from_job(filename, records, corrections, snaps, job, _engine_brief(), created_iso, _resolver(pipe, records))
+    # 快速檢查（api/labeling.py）的答案也跟著回饋包走：沒勾同意的工作只能靠匯出把這些答案帶去校正（docs/labeling.md）
+    return records, add_job_labels(fb, pipe.dir)
 
 
 def _resolver(pipe, records: list[dict[str, Any]]):
