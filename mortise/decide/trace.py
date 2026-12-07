@@ -41,11 +41,28 @@ _SORTED = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", 
 _AS_IS = json.JSONEncoder(ensure_ascii=False, sort_keys=False, separators=(",", ":"), allow_nan=False)
 
 
+def _row_encoder():
+    """本體列的編碼器：結果與 _AS_IS.encode() 逐字相同，但只建一次 C 編碼器、不查循環參照
+    （收集器產生的列不會有循環）。一頁上千列省下約一成多的寫檔時間（審查 F4）。沒有 C 加速時退回 _AS_IS.encode。"""
+    try:
+        from json.encoder import c_make_encoder, encode_basestring
+
+        if c_make_encoder is None:
+            raise ImportError
+        enc = c_make_encoder(None, _AS_IS.default, encode_basestring, None, ":", ",", False, False, False)
+        return lambda o: "".join(enc(o, 0))
+    except Exception:  # noqa: BLE001  其他 Python 版本的簽名不同：用標準的編碼器
+        return _AS_IS.encode
+
+
+_ROW = _row_encoder()
+
+
 def write(job_dir: Path, artifact: str, head: dict, rows: list[dict]) -> Path:
     """先寫暫存檔再改名（同一個資料夾裡，改名是原子的）。每列一個 JSON。"""
     target = path(job_dir, artifact)
     target.parent.mkdir(parents=True, exist_ok=True)
-    text = "\n".join([_SORTED.encode(head), *(_AS_IS.encode(o) for o in rows)]) + "\n"
+    text = "\n".join([_SORTED.encode(head), *(_ROW(o) for o in rows)]) + "\n"
     fd, tmp = tempfile.mkstemp(prefix=f".{artifact}.", suffix=".tmp", dir=target.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

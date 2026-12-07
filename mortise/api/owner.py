@@ -13,8 +13,9 @@
      另外，Host 是 IP 位址而且正好是這條連線連進來的本機位址也放行（--host 指定位址、VPN）。可以帶埠號。不在名單 → 400。
   2. 擁有者（is_owner）：Host 合格、連線來源是這台電腦自己（127.0.0.1、::1，或 --lan 時這台電腦自己的區網位址）、
      帶著擁有者 cookie、而且沒有任何轉送標頭（前面架了反向代理時所有請求都像本機，所以一律不算擁有者）。
-  3. 擁有者端點的寫入類請求（write_origin_ok）：Origin 的主機要在白名單裡，或 Sec-Fetch-Site 是 same-origin；
-     兩個標頭都沒有（例如 curl）時，只接受來源位址是這台電腦的請求。
+  3. 擁有者端點的寫入類請求（write_origin_ok）：有 Sec-Fetch-Site（瀏覽器自己填、網頁改不了）就必須是 same-origin；
+     沒有的話看 Origin：要跟這個請求自己的「協定＋主機＋埠」完全相同（審查 F4：同一台電腦別的埠也算「同站」，
+     SameSite=Strict 的 cookie 照樣帶得上，所以只比主機不夠）；兩個標頭都沒有（例如 curl）時，只接受來源位址是這台電腦的請求。
 既有的上傳、修正、刪除端點第一期只過第 1 道（它們要知道猜不到的工作編號才有作用）。
 
 擁有者 cookie 的值是學習資料夾 state/owner_token（權限 0600）裡的隨機權杖；第一次打開網頁（index.html）時發，
@@ -25,7 +26,9 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
+import logging
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -45,7 +48,44 @@ WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 COOKIE_MAX_AGE = 365 * 24 * 3600
 TOKEN_BYTES = 32
 
-_REJECT_BODY = "Host 不在允許清單"
+log = logging.getLogger(__name__)
+_DEFAULT_PORT = {"http": 80, "https": 443}
+# 400 的說明裡只回顯長得像主機名稱或 IP 的值（請求裡的字串不原樣丟回去）
+_SAFE_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?)*$")
+_LOGGED_REJECTS: set[str] = set()  # 已經在終端機說過的被拒名稱（每個只說一次，最多記 32 個，免得被掃描器洗版）
+_LOGGED_MAX = 32
+_LOGGED_LOCK = threading.Lock()
+
+
+def _reject_body(name: Optional[str]) -> str:
+    """Host 不在白名單時的說明（審查 F3：路由器給的名稱以前能用、現在 400，要告訴使用者怎麼加）。"""
+    shown = name or "<名稱>"
+    shown_en = name or "<name>"
+    return (f"Host 不在允許清單。如果這是你自己電腦在區網裡的名稱，啟動伺服器前設定 MORTISE_ALLOWED_HOSTS={shown}"
+            f"（好幾個用逗號隔開），再重新啟動。\n"
+            f"This host name is not on the allow list. If it is your own computer's name on your network, "
+            f"set MORTISE_ALLOWED_HOSTS={shown_en} (comma-separated) before starting the server, then restart.\n")
+
+
+def _safe_name(host_header: Optional[str]) -> Optional[str]:
+    h = _norm_host(host_header)
+    if h is None or len(h) > 253:
+        return None
+    if _SAFE_NAME.match(h) or _ip(h) is not None:
+        return h
+    return None
+
+
+def _note_reject(name: Optional[str]) -> None:
+    """在終端機記一次被拒的名稱（只記名稱，不記 cookie 或任何權杖）。"""
+    if not name:
+        return
+    with _LOGGED_LOCK:
+        if name in _LOGGED_REJECTS or len(_LOGGED_REJECTS) >= _LOGGED_MAX:
+            return
+        _LOGGED_REJECTS.add(name)
+    log.warning("有請求用「%s」這個名稱連進來，不在允許清單，已回 400。如果這是這台電腦在區網裡的名稱，"
+                "用 MORTISE_ALLOWED_HOSTS=%s 啟動伺服器就可以用。", name, name)
 
 
 # ---------------------------------------------------------------- Host 白名單
@@ -184,11 +224,14 @@ class HostAllowlistMiddleware:
     async def __call__(self, scope, receive, send):
         if scope.get("type") not in ("http", "websocket"):
             return await self.app(scope, receive, send)
-        if host_allowed(_header(scope.get("headers") or [], b"host"), scope.get("server")):
+        host = _header(scope.get("headers") or [], b"host")
+        if host_allowed(host, scope.get("server")):
             return await self.app(scope, receive, send)
         from starlette.responses import PlainTextResponse
 
-        await PlainTextResponse(_REJECT_BODY, status_code=400)(scope, receive, send)
+        name = _safe_name(host)
+        _note_reject(name)
+        await PlainTextResponse(_reject_body(name), status_code=400)(scope, receive, send)
 
 
 # ---------------------------------------------------------------- 擁有者
@@ -282,22 +325,46 @@ def is_owner(request: Request) -> bool:
     return can_issue_cookie(request) and _cookie_ok(request)
 
 
+def _origin_tuple(scheme: str, netloc: str) -> Optional[tuple[str, str, int]]:
+    """（協定, 主機, 埠）；埠沒寫就用協定的預設埠。格式不對 → None。"""
+    if scheme not in _DEFAULT_PORT:
+        return None
+    try:
+        parts = urlsplit("//" + netloc)
+        port = parts.port
+    except ValueError:
+        return None
+    h = _norm_host(parts.hostname)
+    if h is None:
+        return None
+    return scheme, h, port if port is not None else _DEFAULT_PORT[scheme]
+
+
+def same_origin(origin: str, request: Request) -> bool:
+    """Origin 標頭跟這個請求自己的來源（協定＋Host 標頭的主機＋埠）完全相同。"null" 或格式不對一律 False。"""
+    try:
+        o = urlsplit(origin.strip())
+    except ValueError:
+        return False
+    if o.path not in ("", "/") or o.query or o.fragment or o.username or o.password:
+        return False
+    mine = _origin_tuple(str(request.url.scheme).lower(), request.headers.get("host") or "")
+    theirs = _origin_tuple(o.scheme.lower(), o.netloc)
+    return mine is not None and theirs is not None and mine == theirs
+
+
 def write_origin_ok(request: Request) -> bool:
-    """寫入類請求的來源檢查：有 Origin → 它的主機必須在白名單（"null" 或格式不對一律拒絕）；
-    沒有 Origin 但有 Sec-Fetch-Site → 必須是 same-origin；兩個都沒有（例如 curl）→ 只接受來源位址是這台電腦的請求。"""
-    origin = request.headers.get("origin")
-    if origin is not None:
-        try:
-            parts = urlsplit(origin.strip())
-        except ValueError:
-            return False
-        if parts.scheme not in ("http", "https"):
-            return False
-        h = _norm_host(parts.hostname)
-        return h is not None and h in allowed_hosts()
+    """寫入類請求的來源檢查（規格 6.6 第 3 道）：
+    - 有 Sec-Fetch-Site（瀏覽器自己填，網頁改不了）→ 必須是 same-origin（same-site 也不行：同一台電腦別的埠就是 same-site）；
+    - 沒有的話，有 Origin → 必須跟這個請求自己的「協定＋主機＋埠」相同（審查 F4：原本只比主機，
+      http://localhost:3000 這種同一台電腦別的埠的網頁也過得了，而 SameSite=Strict 的 cookie 對它照樣會帶上）；
+    - 兩個都沒有（例如 curl）→ 只接受來源位址是這台電腦的請求。"""
     site = request.headers.get("sec-fetch-site")
     if site is not None:
         return site.strip().lower() == "same-origin"
+    origin = request.headers.get("origin")
+    if origin is not None:
+        return same_origin(origin, request)
     return is_local_client(request)
 
 

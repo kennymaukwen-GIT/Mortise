@@ -219,6 +219,24 @@ def test_forget_job_removes_everything_and_leaves_no_trace(learn_dir):
         ledger.forget_job(JOB, DOC, reason="other")
 
 
+def test_forget_job_writes_the_tombstone_only_after_the_rows_are_gone(learn_dir, monkeypatch):
+    """審查 F2：墓碑是最後一步。中間任何一步失敗（或程序死掉）→ 沒有墓碑＝這次刪除沒發生，呼叫端會重做；
+    不會留下「有墓碑、帳本列卻還在、也沒有人會再來清」的狀態。"""
+    ledger.append_many("decisions", [decision(), decision(t="2026-11-20T01:00:00Z")])
+
+    def boom(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(groups, "forget", boom)
+        with pytest.raises(OSError):
+            ledger.forget_job(JOB, DOC)
+    assert not tombstones.is_dead(JOB)
+    counts = ledger.forget_job(JOB, DOC)  # 重做
+    assert tombstones.is_dead(JOB) and counts["decisions"] == 0  # 上一次已經刪掉的列不會再算一次
+    assert [r for r in ledger.read("decisions") if r.get("job") == JOB] == []
+
+
 def test_purge_drops_whole_old_months(learn_dir):
     ledger.append("decisions", decision(t="2025-10-15T00:00:00Z"))
     ledger.append("decisions", decision(t="2025-12-15T00:00:00Z"))

@@ -31,6 +31,7 @@ from .model import EMPTY_MODELS, ActiveModel, ModelSet
 from .slots import SLOTS, _number, vectorize
 
 log = logging.getLogger(__name__)
+_isfinite = math.isfinite
 
 
 @dataclass(frozen=True)
@@ -172,7 +173,9 @@ class Collector:
                 final, by, user = idx, "user", (v if idx >= 0 else None)  # 不在候選裡：不記使用者打的字
             sl = SLOTS.get(slot)
             names = _sorted_features(slot) if sl else None
-            feature_rows = [({k: _number(r.get(k)) for k in names} if names is not None else {str(k): _num(v) for k, v in sorted(r.items())})
+            # 特徵值幾乎都是有限的浮點數：先直接判斷，不是的才交給 _number()（一頁上千列，省下一點函式呼叫）
+            feature_rows = [({k: (v if (type(v := r.get(k)) is float and _isfinite(v)) else _number(v)) for k in names}
+                             if names is not None else {str(k): _num(v) for k, v in sorted(r.items())})
                             for r in d.rows if isinstance(r, dict)]
             out.append({
                 "by": by, "candidates": [str(c) for c in d.candidates], "error": d.error, "final": int(final), "group": d.group,

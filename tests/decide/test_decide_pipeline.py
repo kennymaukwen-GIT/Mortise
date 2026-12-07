@@ -266,7 +266,12 @@ def _split_runs(el: ElementList, target: int) -> ElementList:
 
 
 def test_trace_overhead_on_a_500_unit_page(plain, tmp_path):
-    """追蹤讓⑤的時間增加 ≤ 3%（階段本身）且每頁 ≤ 30 毫秒（含寫旁檔）。量的是這個程序的 CPU 時間（比牆上時間少受機器上其他程式影響，但不是完全不受）。"""
+    """追蹤讓⑤的時間增加 ≤ 3%（階段本身）且每頁 ≤ 30 毫秒（含寫旁檔）。量的是這個程序的 CPU 時間（比牆上時間少受機器上其他程式影響，但不是完全不受）。
+
+    規格「≤ 3% 且每頁 ≤ 30 毫秒」在這裡的解讀（審查 F4）：
+    - 3% 只算階段本身：「關」是沒有收集器時跑⑤，「開」是同一個⑤包在收集器裡（choose()／commit() 真的記下來）。
+      特徵本來就要算（choose() 有沒有收集器都要特徵），所以兩邊都含特徵的計算；舊版⑤（沒有判斷點）與「關」量起來差不多。
+    - 30 毫秒是整個追蹤的額外成本：階段多出來的時間＋組追蹤列（Collector.rows()）＋寫旁檔，三者合計。"""
     st = Store(plain["table"])
     doc = st.load("s1/source_doc", SourceDoc)
     specs = [st.load("s2/page-001", PageSpec)]

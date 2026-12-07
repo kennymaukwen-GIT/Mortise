@@ -13,6 +13,14 @@
 .stage-col > .stage {
   flex: 1 1 auto;
 }
+/* 選好檔案、還沒按「轉換」時，同意開關放在預覽下面（App.tsx）。桌面版從預覽讓出高度；手機版整頁往下捲。 */
+.stage-col > .stage-consent {
+  flex: none;
+  padding: 0 12px;
+}
+.stage-consent > .consent {
+  margin-top: 0;
+}
 
 /* ------------------------------------------------------------------ full-page views */
 

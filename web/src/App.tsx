@@ -334,6 +334,13 @@ function Shell({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
           learnedModels={learnedModels}
           uploadExtras={<ConsentSwitches value={consent} onChange={ctl.changeConsent} owner={owner} />}
         />
+        {/* 選好檔案、按「轉換」之前（真正上傳的時候）：開關留在預覽下面，看得到、也改得到這次會分享什麼
+            （審查 F5：原本放檔區一換成預覽，開關就不見了；手機「拍照 → 轉換」完全看不到）。上傳中照樣顯示、不能改。 */}
+        {(state.phase === "loaded" || state.phase === "uploading") && !state.jobId && (
+          <div className="stage-consent" data-testid="consent-before-convert">
+            <ConsentSwitches value={consent} onChange={ctl.changeConsent} owner={owner} disabled={state.phase === "uploading"} />
+          </div>
+        )}
         </div>
         <SettingsCard
           state={state}

@@ -118,6 +118,26 @@ def test_allowed_hosts_env(appmod, monkeypatch):
     assert _client(appmod).get("/api/health", headers={"host": "mortise.home.arpa:8000"}).status_code == 200
 
 
+def test_rejected_host_says_how_to_allow_it(appmod, monkeypatch, caplog):
+    """審查 F3：路由器給的名稱（vm.lan、vm.fritz.box…）以前能用、現在 400；400 要說怎麼加進允許清單（中英文），
+    伺服器的終端機也記一次（每個名稱只記一次；只記名稱）。"""
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="mortise.api.owner")
+    c = _client(appmod, PHONE, "http://127.0.0.1:8000")
+    for _ in range(3):
+        r = c.get("/api/health", headers={"host": "vm.lan:8765"})
+        assert r.status_code == 400
+    assert "MORTISE_ALLOWED_HOSTS=vm.lan" in r.text and "允許清單" in r.text and "allow" in r.text.lower()
+    assert len([x for x in caplog.records if "vm.lan" in x.getMessage()]) == 1
+    # 怪字元的名稱不回顯（純文字回應，但仍不把請求裡的字串原樣丟回去）
+    r = c.get("/api/health", headers={"host": "<b>x</b>.example"})
+    assert r.status_code == 400 and "<b>" not in r.text and "MORTISE_ALLOWED_HOSTS=" in r.text
+    # 照著說明設定之後就可以用
+    monkeypatch.setenv(owner.ALLOWED_ENV, "testserver,vm.lan")
+    assert c.get("/api/health", headers={"host": "vm.lan:8765"}).status_code == 200
+
+
 # ---------------------------------------------------------------- cookie 與擁有者
 
 
@@ -187,11 +207,25 @@ def test_owner_endpoint_needs_cookie_and_same_origin_writes(appmod):
     # 寫入：Origin 是別的網站、"null"、格式不對 → 403；自己的網頁 → 200
     for bad in ("http://evil.example", "https://evil.example:8000", "null", "file://", "http://127.0.0.1.evil.example"):
         assert m.post("/owner-only", headers={**ok, "origin": bad}).status_code == 403, bad
-    for good in ("http://127.0.0.1:8000", "http://localhost:5173", "http://[::1]:8000"):
-        assert m.post("/owner-only", headers={**ok, "origin": good}).status_code == 200, good
+    # 審查 F4：同一台電腦上別的埠（開發伺服器、Jupyter…）也是「同站」，SameSite=Strict 的 cookie 照樣會帶上；
+    # 所以 Origin 要跟這個請求自己的「協定＋主機＋埠」完全相同，只有主機在白名單裡不夠
+    for bad in ("http://localhost:3000", "http://127.0.0.1:9", "https://localhost:4443", "https://127.0.0.1:8000",
+                "http://localhost:8000", "http://127.0.0.1"):
+        assert m.post("/owner-only", headers={**ok, "origin": bad}).status_code == 403, bad
+    assert m.post("/owner-only", headers={**ok, "origin": "http://127.0.0.1:8000"}).status_code == 200
+    # 用哪個網址打開就是哪個來源：localhost:5173（Vite 開發伺服器轉送時 Host 照原樣）、[::1]、預設埠
+    for origin, host in (("http://localhost:5173", "localhost:5173"), ("http://[::1]:8000", "[::1]:8000"),
+                         ("http://localhost", "localhost"), ("http://localhost:80", "LOCALHOST")):
+        assert m.post("/owner-only", headers={**ok, "origin": origin, "host": host}).status_code == 200, origin
+    # Sec-Fetch-Site（瀏覽器自己填、網頁改不了）：有就以它為準
+    assert m.post("/owner-only", headers={**ok, "origin": "http://localhost:3000", "sec-fetch-site": "same-site"}).status_code == 403
+    assert m.post("/owner-only", headers={**ok, "origin": "http://127.0.0.1:8000", "sec-fetch-site": "cross-site"}).status_code == 403
+    # 前面有一層改了 Host 的轉送（例如開發伺服器設了 changeOrigin）：瀏覽器說是同源就算數（規格 6.6 的「或」）
+    assert m.post("/owner-only", headers={**ok, "origin": "http://localhost:5173", "sec-fetch-site": "same-origin"}).status_code == 200
     # 沒有 Origin：看 Sec-Fetch-Site
     assert m.post("/owner-only", headers={**ok, "sec-fetch-site": "cross-site"}).status_code == 403
     assert m.post("/owner-only", headers={**ok, "sec-fetch-site": "same-site"}).status_code == 403
+    assert m.post("/owner-only", headers={**ok, "sec-fetch-site": "none"}).status_code == 403
     assert m.post("/owner-only", headers={**ok, "sec-fetch-site": "same-origin"}).status_code == 200
     # 兩個都沒有（curl）：只接受這台電腦
     assert m.post("/owner-only", headers=ok).status_code == 200

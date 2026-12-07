@@ -38,6 +38,18 @@ python -m mortise serve --lan
 
 照片在手機上就會先顯示出來；按「轉換」之前不會上傳。
 
+### 用電腦名稱（而不是數字網址）打開時出現「Host 不在允許清單」
+
+為了擋掉「別的網站假冒成這台電腦」的攻擊，伺服器只接受這幾種網址：`localhost`、`127.0.0.1`、終端機印出來的區網網址、`<電腦名稱>.local`。
+用路由器給的名稱打開（例如 `http://my-mac.lan:8000/`、`http://my-mac.home:8000/`、`http://my-mac.fritz.box:8000/`）會看到 400「Host 不在允許清單」，
+以前存成書籤的這類網址也一樣。要讓它可以用，啟動時把那個名稱加進環境變數 `MORTISE_ALLOWED_HOSTS`（好幾個用逗號隔開）：
+
+```
+MORTISE_ALLOWED_HOSTS=my-mac.lan python -m mortise serve --lan
+```
+
+錯誤畫面與終端機都會印出被擋的那個名稱，照著抄就可以。只加你自己網路裡的名稱；不要加你不認得的網域。
+
 ## 3. iPhone 的照片格式（HEIC）
 
 iPhone 預設把照片存成 HEIC。**Mortise 的伺服器不收 HEIC**：能讀 HEIC 的元件（pillow-heif）裡面包了 LGPL 與 GPL 授權的程式庫，不能直接放進要商用的產品，所以沒有加。好在大部分情況，iPhone 交給網頁的本來就是 JPEG：
