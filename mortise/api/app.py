@@ -9,7 +9,7 @@
     MORTISE_RETENTION_DAYS  檔案保留天數（預設 30）；啟動時與之後每 MORTISE_PURGE_HOURS 小時（預設 6）清一次過期的工作
     MORTISE_FEEDBACK  回饋資料庫的目錄（預設 工作目錄/_feedback）：只收上傳時同意用於改善辨識的檔案
     MORTISE_WEB_DIST  前端建置結果的目錄（預設 專案根目錄/web/dist）
-    MORTISE_LEARN     學習資料夾（預設 ~/.mortise/learn；見 mortise/learn/paths.py）
+    MORTISE_LEARN     學習資料夾（預設 Mac：~/Library/Application Support/Mortise/learn；其他：~/.local/share/mortise/learn）
     MORTISE_ALLOWED_HOSTS  另外允許的 Host，逗號分隔（預設只允許 localhost、127.0.0.1、[::1]、--lan 的區網位址與
                       這台電腦的 <名稱>.local；用 --host 指定某個位址、又沒有 --lan 時要把那個位址加進來）
 

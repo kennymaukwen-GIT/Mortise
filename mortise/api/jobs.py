@@ -374,7 +374,7 @@ class JobManager:
         self._ledgers: dict[tuple, Any] = {}  # 花費帳本（以學習資料夾與上限為鍵）
         self._settings_cache: dict[str, tuple[tuple, Any]] = {}
         self._groups_cache: dict[tuple[str, str], list[str]] = {}  # （工作, ①產物雜湊）→ 這份文件各頁的輸入分組
-        self._model_errors_seen: set[tuple[str, str, str]] = set()
+        self._model_errors_seen: set[tuple] = set()  # 已經記過的模型問題（判斷點, 分組, 代碼）與（工作, 判斷點, 分組, 代碼）
 
     # ---------- 事件 ----------
     def on(self, kind: str, fn: Callable[[dict[str, Any]], None]) -> None:
@@ -453,11 +453,18 @@ class JobManager:
 
     def _model_error(self, job_id: str):
         def report(slot: str, group: str, code: str) -> None:
-            key = (slot, group, code)
-            if key not in self._model_errors_seen:  # 同一個問題只記一次（狀態每秒被輪詢好幾次）
-                self._model_errors_seen.add(key)
+            # 狀態每秒被輪詢好幾次、每次都重算模型組：log 每個問題只記一次，事件每份工作每個問題只發一次
+            key, per_job = (slot, group, code), (job_id, slot, group, code)
+            with self.lock:
+                first_log = key not in self._model_errors_seen
+                first_job = per_job not in self._model_errors_seen
+                if len(self._model_errors_seen) > 10000:
+                    self._model_errors_seen.clear()
+                self._model_errors_seen.update((key, per_job))
+            if first_log:
                 log.warning("學出來的模型 %s／%s 不能用（%s），這一格改用規則。", slot, group, code)
-            self.emit("model_error", job=job_id, slot=slot, group=group, code=code)
+            if first_job:
+                self.emit("model_error", job=job_id, slot=slot, group=group, code=code)
 
         return report
 

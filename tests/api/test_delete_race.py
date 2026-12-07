@@ -267,3 +267,17 @@ def test_forget_dataset_counts_and_ignores_other_jobs(jm, tmp_path):
     assert jm.forget_dataset(a) == 2
     assert sorted(p.name for p in samples.iterdir()) == [f"{b}__x.feedback.json", f"{b}__x.pdf"]
     assert jm.forget_dataset("../evil") == 0
+
+
+def test_model_error_is_reported_once_per_job(jm, caplog):
+    """狀態每秒被輪詢好幾次、每次都重算模型組：同一個模型問題，log 只記一次，事件每份工作只發一次。"""
+    import logging
+
+    ev = _Events(jm)
+    caplog.set_level(logging.WARNING, logger="mortise.api.jobs")
+    for job in ("20261207-aaaaaaaaaaaa", "20261207-aaaaaaaaaaaa", "20261207-bbbbbbbbbbbb"):
+        for _ in range(3):
+            jm._model_error(job)("s5.bold", "screenshot", "sha256")
+    got = [e for e in ev.flush() if e["kind"] == "model_error"]
+    assert [e["job"] for e in got] == ["20261207-aaaaaaaaaaaa", "20261207-bbbbbbbbbbbb"]
+    assert len([r for r in caplog.records if "s5.bold" in r.getMessage()]) == 1
