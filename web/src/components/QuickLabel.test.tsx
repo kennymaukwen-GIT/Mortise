@@ -375,11 +375,11 @@ describe("QuickLabel（快速檢查）", () => {
     expect(s.answers.map((a) => a.answer_id)).toEqual(["other-window"]);
   });
 
-  it("沒勾「用我的檔案幫忙改善辨識」：不說「再累積 N 筆」，說明答案不會算進校正", async () => {
+  it("沒開「保留原檔副本」：不說「再累積 N 筆」，說明答案不會算進校正", async () => {
     show([q(1)], "zh-Hant", { consented: false });
     await screen.findByTestId("ql-system");
     fireEvent.click(screen.getByTestId("ql-right"));
-    expect(await screen.findByTestId("ql-calib")).toHaveTextContent("這份工作沒有勾「用我的檔案幫忙改善辨識」：答案只留在這份工作，不會算進信心值校正。");
+    expect(await screen.findByTestId("ql-calib")).toHaveTextContent("這份工作沒有開「保留原檔副本」：答案只留在這份工作，不會算進信心值校正。");
   });
 
   it("入口：有上次改好、還沒套用的字時提示", async () => {

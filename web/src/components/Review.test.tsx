@@ -283,7 +283,7 @@ describe("something is wrong here", () => {
       </I18nProvider>,
     );
     expect(within(screen.getByRole("dialog")).getByTestId("fb-saved")).toHaveTextContent("Saved · 1 note saved for this job");
-    expect(within(screen.getByRole("dialog")).getByText(/converted with “Help improve recognition” off/)).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog")).getByText(/converted with “Keep a copy of the original” off/)).toBeInTheDocument();
   });
 
   it("is folded away under text editing and opens on demand", async () => {

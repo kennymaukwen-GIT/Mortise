@@ -156,6 +156,24 @@ def test_machine_fingerprint_differs_exit_3(tmp_path):
     assert S.compare(old, a)["machine"]["same"] is None
 
 
+def test_exam_differs_exit_3_only_for_exact_and_no_regress(tmp_path):
+    """規格 3.1：考卷指紋不同 → 不可比。逐題逐項的比法回 3；一般的 compare 照舊只警告（既有的行為）。"""
+    a = _card(BASE, _fp())
+    a["exam"] = {"hash": "11112222", "code": {n: "0" * 64 for n in S.EXAM_CODE}, "files": {"a.pdf": "a" * 64}}
+    b = copy.deepcopy(a)
+    assert _cli(tmp_path, a, b, "--exact") == 0
+    b["exam"]["code"]["scorecard.py"] = "1" * 64
+    b["exam"]["hash"] = "33334444"
+    assert _cli(tmp_path, a, b) == 0  # 一般的 compare：只警告
+    assert _cli(tmp_path, a, b, "--strict-exam") == 3
+    assert _cli(tmp_path, a, b, "--exact") == 3
+    assert _cli(tmp_path, a, b, "--no-regress", "--gate", "page_cer=off") == 3
+    # 一份沒記考卷指紋（較早的成績單）：無法確認，不算「不同」
+    c = copy.deepcopy(b)
+    del c["exam"]
+    assert _cli(tmp_path, a, c, "--exact") == 0
+
+
 def test_machine_hash_is_recomputed_from_recorded_fields(tmp_path, monkeypatch):
     """比的是「用記下的欄位重算」的雜湊：存的 hash 過時或算法改了，已存的基準照新規則比，不用重跑。"""
     a = _card(BASE, {**_fp(), "ocr": "bbb248", "uv": "uv753d"})

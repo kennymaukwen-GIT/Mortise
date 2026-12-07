@@ -53,7 +53,8 @@
   不同或退步時結束碼 1。--allow-missing 不影響這一段。
   每份成績單記下機器指紋（machine.py：處理器、作業系統、Python 與會影響數值的套件版本、LibreOffice 版本、本機字型清單的雜湊）
   與 MORTISE_PIPELINE_AI 的狀態（評分子行程預設 off：考卷不用 Claude）。兩份的機器指紋不同時結束碼 3（不可比，報表照樣印出）；
-  --exact／--no-regress 而有一份沒記指紋（較早的成績單）也是 3。
+  --exact／--no-regress 而有一份沒記指紋（較早的成績單）也是 3；--exact／--no-regress 而兩份都記了考卷指紋、考卷卻不同，
+  也是 3（規格 3.1：考卷不同不可比；一般的 compare 照舊只警告）。
 
 已知限制：
 - 考卷是合成的：真實照片的光線、鏡頭變形、摩爾紋不在裡面（見 synth.py 的已知限制）；真實照片的成績要另外用回饋資料評。
@@ -1089,6 +1090,11 @@ def main_cli(argv: list[str], say: Callable[[str], None]) -> int:
             return 3
         if a.strict_exam and res["exam"]["same"] is not True:
             print("考卷不同（--strict-exam）：這兩份成績單不能拿來決定要不要採用。", file=sys.stderr)
+            return 3
+        if (a.exact or a.no_regress) and res["exam"]["same"] is False:
+            # 規格 3.1：考卷指紋不同 → 不可比。逐題逐項的比法是「一個位元都沒變」與關卡用的，考卷不同時結果沒有意義
+            print(f"--exact／--no-regress 的兩份成績單考卷不同（{'；'.join(res['exam']['notes'])}）：不可比。"
+                  "請用同一份考卷（同一版出題與評分程式）把兩份都重跑一次再比。", file=sys.stderr)
             return 3
         if res["exact"] is not None and not res["exact"]["ok"]:
             print(f"逐題逐項比較：{len(res['exact']['differences'])} 處不同或退步（見報表的「逐題逐項比較」）。", file=sys.stderr)

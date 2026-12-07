@@ -6,13 +6,15 @@
 |-----------|----------------------------------------|------------|----------------------------------------------|
 | nightly   | 夜間流程（整趟）                        | 0（只試一次）| 第二趟立刻結束並說明                         |
 | ledger    | 帳本、墓碑、群組索引、教材、健康計數的寫入 | 5 秒       | 觀察員重排進佇列；刪除請求自己傳 None 一直等 |
-| costs     | 花費帳本的預扣與結算                    | 0.2 秒     | 流水線跳過這次 Claude 呼叫，不卡轉檔          |
+| costs     | 花費帳本的預扣與結算                    | 0.15 秒    | 流水線跳過這次 Claude 呼叫，不卡轉檔          |
 | registry  | active.json、revoked.json、history.jsonl | 5 秒       | 等不到就報錯                                 |
 
 - 夜間流程不會拿著帳本鎖跑一小時：它每寫一列才短暫拿一次。
 - 同一條執行緒對同一把鎖可以重入（例如 ledger.forget_job 拿著帳本鎖時呼叫 tombstones.add，後者也拿帳本鎖）。
 - 不同執行緒、不同程序互斥。costs 鎖與 mortise/ai/budget.py 自己開的 flock 是同一個檔（locks/costs.lock），
   flock 以「開檔」為單位，所以兩邊即使在同一個程序裡也互相排斥。
+- costs 的 0.15 秒與 budget.PIPELINE_LOCK_WAIT_S 相同（整合時統一）：規格 2.4 要「200 毫秒內跳過」，
+  等 0.2 秒加上開檔與記錄，實測整段 202 毫秒，超過；等 0.15 秒實測 151 毫秒。
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ try:
 except ImportError:  # pragma: no cover —— Windows：只剩同一個程序內的互斥
     fcntl = None  # type: ignore[assignment]
 
-DEFAULT_WAIT: dict[str, float] = {"nightly": 0.0, "ledger": 5.0, "costs": 0.2, "registry": 5.0}
+DEFAULT_WAIT: dict[str, float] = {"nightly": 0.0, "ledger": 5.0, "costs": 0.15, "registry": 5.0}
 
 _DEFAULT = object()
 # 輪詢的間隔（秒）：從 2 毫秒開始加倍到 50 毫秒。flock 沒有「等多久」的參數，只能非阻塞地重試。

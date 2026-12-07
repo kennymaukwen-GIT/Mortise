@@ -517,8 +517,9 @@ class JobManager:
         return ledger
 
     def _origin(self, state: dict[str, Any]) -> str:
-        c = state.get("consent")
-        return "lan" if isinstance(c, dict) and c.get("origin") == "lan" else "owner"
+        """流水線用的來源（區網工作套每日上限）。與 consent_of() 同一條規則：學習系統之前建立、沒有 consent 的舊工作
+        來源不明，一律當區網（整合時統一；原本這裡當擁有者、狀態卻回區網，兩邊不一致）。"""
+        return self.consent_of(state)["origin"]
 
     def _job_pipeline(self, job_id: str, on_event=None) -> "JobPipeline":
         state = self._job_state(job_id)

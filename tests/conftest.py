@@ -25,6 +25,21 @@ def _claude_off(monkeypatch):
     monkeypatch.setenv("MORTISE_PIPELINE_AI", "off")
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _claude_off_session():
+    """整個測試期間的預設（同 _learn_sandbox_session 的理由）：模組層級的 fixture（例如 tests/api 的工作）比每個測試的
+    _claude_off 更早建立，背景的轉檔執行緒也可能跨測試；沒有這一層，它們的流水線拿不到 MORTISE_PIPELINE_AI=off。"""
+    saved = {k: os.environ.get(k) for k in ("MORTISE_AI", "MORTISE_PIPELINE_AI")}
+    os.environ["MORTISE_AI"] = "off"
+    os.environ["MORTISE_PIPELINE_AI"] = "off"
+    yield
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
 def _with_testserver(hosts: str) -> str:
     """MORTISE_ALLOWED_HOSTS 原本的值再加上 testserver（TestClient 預設送的 Host）。"""
     items = [h for h in (hosts or "").split(",") if h]

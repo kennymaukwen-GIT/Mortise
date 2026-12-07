@@ -167,6 +167,10 @@ def test_old_job_without_consent_reads_as_lan(appmod):
     jobs = appmod.JOBS
     st = jobs.consent_of({"allow_training": True})
     assert st == {"learn": False, "keep_copy": True, "cloud": False, "at": None, "origin": "lan"}
+    # 流水線用的來源也是區網（套區網每日上限），與狀態一致；有 consent 的工作照記錄的來源
+    assert jobs._origin({"allow_training": True}) == "lan"
+    assert jobs._origin({"consent": {"origin": "owner"}}) == "owner"
+    assert jobs._origin({"consent": {"origin": "lan"}}) == "lan"
 
 
 def test_set_consent_withdraw_and_lan_cannot_be_reenabled(appmod):
