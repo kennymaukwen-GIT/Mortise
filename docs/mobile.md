@@ -42,6 +42,11 @@ python -m mortise serve --lan
 
 iPhone 預設把照片存成 HEIC。**Mortise 的伺服器不收 HEIC**：能讀 HEIC 的元件（pillow-heif）裡面包了 LGPL 與 GPL 授權的程式庫，不能直接放進要商用的產品，所以沒有加。好在大部分情況，iPhone 交給網頁的本來就是 JPEG：
 
+> **決定（創辦人，2026-12-05）：伺服器不讀 HEIC。**
+> - 原因：伺服器要讀 HEIC，得加進 LGPL／GPL 授權的元件（pillow-heif 裡包的 libheif、x265 等），不符合「只用可商用、非 GPL 元件」的規則。
+> - 做法維持現狀：iPhone 上傳時本來就會自動轉成 JPEG（拍照、從照片圖庫挑都是，見下表）；少數還是拿到 HEIC 的情況，由瀏覽器在手機或電腦上先轉成 JPEG 再上傳（`web/src/lib/imagePrep.ts`），轉不了就白話說明怎麼改。
+> - 要重新考慮的時機：出現不含 LGPL／GPL 的 HEIC 解碼元件，或實機測到 iPhone 常常交出 HEIC。
+
 | 情況 | 會發生什麼 | 依據 |
 |---|---|---|
 | iPhone 按「拍照」直接拍 | iOS 一律交給網頁 JPEG（檔名 `image.jpg`），跟網頁怎麼寫無關；但**不帶相機資料**（廠牌、型號、焦距）。第①步不靠相機資料也判得出是照片（見第 4 節）；第②步沒有焦距可用，改用其他方法估透視 | 已查證（WebKit 原始碼） |
