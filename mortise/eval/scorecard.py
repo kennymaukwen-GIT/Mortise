@@ -2,6 +2,7 @@
 
     python -m mortise.eval scorecard [--quick] --out 目錄 [--jobs 2] [--seed 0] [--config 覆寫檔.toml]
     python -m mortise.eval scorecard compare 舊.json 新.json [--gate 指標=容許量 ...] [--gates 門檻檔.json] [--md 輸出.md]
+                                            [--exact] [--no-regress] [--enabled-groups screenshot,photo]
 
 一、考卷（固定、可重現）
   從 tests/fixtures 的原生 PDF（加上一張程式產生的表格頁）出題：用 synth.py 以固定種子把每一頁做成
@@ -43,6 +44,15 @@
   確定要放行時（例如故意拿掉某種題目），加 --allow-missing：這三種只列出、不算退步。
   考卷本身（考卷檔與出題、評分的程式）的指紋記在 exam；兩份不同時報表上用粗體警告，加 --strict-exam 時結束碼是 3。
   結束碼：沒有超過門檻的退步是 0；有是 1；檔案讀不到或格式不對是 2；--strict-exam 而考卷不同是 3。可以直接接 CI。
+
+五、逐題逐項比較（--exact、--no-regress；學習系統的關卡與「改了框架、輸出一個位元都沒變」的驗收用）
+  只比內容指標（CONTENT_METRICS：成績單與評測模組的指標表，去掉計時指標 seconds_per_page 等），不取平均，每一題每一項各自比，
+  只容許 1e-9 的浮點誤差。--exact 要恰好相同（缺題、多題、一邊有一邊沒有的指標、錯誤清單不同都算不同）；
+  --no-regress 要新的不比舊的差（進步可以）；兩個一起用時，--enabled-groups 列的輸入分組裡的題目只要求不退步，其他題目要恰好相同。
+  不同或退步時結束碼 1。--allow-missing 不影響這一段。
+  每份成績單記下機器指紋（machine.py：處理器、作業系統、Python 與會影響數值的套件版本、LibreOffice 版本、本機字型清單的雜湊）
+  與 MORTISE_PIPELINE_AI 的狀態（評分子行程預設 off：考卷不用 Claude）。兩份的機器指紋不同時結束碼 3（不可比，報表照樣印出）；
+  --exact／--no-regress 而有一份沒記指紋（較早的成績單）也是 3。
 
 已知限制：
 - 考卷是合成的：真實照片的光線、鏡頭變形、摩爾紋不在裡面（見 synth.py 的已知限制）；真實照片的成績要另外用回饋資料評。
@@ -165,6 +175,13 @@ SC_METRICS: dict[str, Info] = {
     "seconds_per_page": Info("每頁處理時間", "秒", False, None),
 }
 DEFAULT_GATES = {k: v.gate for k, v in SC_METRICS.items() if v.gate is not None}
+# 內容指標（白名單）：同一個引擎、同一份考卷、同一台機器每跑一次都應該一模一樣的指標；compare --exact／--no-regress 只比這些。
+# 計時指標（單位是秒的，例如 seconds_per_page；以及 metrics 裡順手記下的 quad_ms 這類毫秒數）每跑一次都不同，不在白名單裡。
+# 白名單 = 成績單自己的指標表 ＋ 評測模組（metrics.py）的指標表，去掉單位是時間的。之後在這兩張表加的指標自動算內容指標。
+TIMING_UNITS = ("秒", "毫秒")
+CONTENT_METRICS: frozenset[str] = frozenset([k for k, i in SC_METRICS.items() if i.unit not in TIMING_UNITS]
+                                            + [k for k, i in M.METRICS.items() if i.unit not in TIMING_UNITS])
+EXACT_TOL = 1e-9  # 逐項比較容許的浮點誤差
 HEADLINE = ["page_cer", "size_error_pt", "e2e_score", "fmt_pdf", "fmt_pptx", "fmt_docx_flow", "quad_success", "quad_confident_wrong",
             "page_quad_success", "page_quad_silent_wrong", "table_shape_exact", "seconds_per_page"]
 _IMAGE_SCOPE = ("page_cer", "size_error_pt", "quad_success", "quad_confident_wrong", "page_quad_success", "page_quad_silent_wrong", "table_shape_exact")
@@ -284,9 +301,23 @@ def table_metrics(truth: list[tuple[int, int]], pred: list[tuple[int, int]]) -> 
 _SYNTH_TABLE_SHAPE = [(14, 4)]
 
 
+def _ai_state(cfg: Optional[Config] = None) -> dict[str, Any]:
+    """這次評分有沒有可能用到 Claude：環境變數 MORTISE_PIPELINE_AI、MORTISE_AI 的值，與流水線實際會拿到的供應商
+    （NullProvider 就是一定沒用）。只記名稱，不碰憑證。"""
+    provider = None
+    try:
+        from ..ai.providers import make_provider
+
+        provider = type(make_provider((cfg or Config.load()).section("ai"))).__name__
+    except Exception as e:  # noqa: BLE001
+        provider = f"不明（{type(e).__name__}）"
+    return {"pipeline_ai": os.environ.get("MORTISE_PIPELINE_AI"), "ai": os.environ.get("MORTISE_AI"), "provider": provider}
+
+
 def _evaluate_item(item: dict, sample_path: str, work: str, cfg_path: Optional[str], outputs: list[str], seed: int) -> dict[str, Any]:
     """（在子行程裡）評一份文件：原生＋各種干擾，再補上成績單自己的指標。不丟例外。"""
     os.environ.setdefault("MORTISE_OFFLINE", "1")
+    os.environ.setdefault("MORTISE_PIPELINE_AI", "off")  # 考卷不用 Claude（見 run_scorecard）
     from ..pipeline import Pipeline
     from .runner import Sample, evaluate_sample, load_artifacts, page_layout
 
@@ -298,7 +329,7 @@ def _evaluate_item(item: dict, sample_path: str, work: str, cfg_path: Optional[s
                                                     "save_degraded_images": True})
     job_root = Path(work) / "jobs" / sample.safe_key
     out: dict[str, Any] = {"sample": it.name, "group": it.group, "errors": [dict(e, where=e.get("where", "")) for e in res.get("errors", [])],
-                           "evaluations": [], "seconds": round(time.time() - t0, 2)}
+                           "evaluations": [], "seconds": round(time.time() - t0, 2), "ai": _ai_state(cfg)}
     truth_run = None
     try:
         truth_run = load_artifacts(Pipeline(job_root / "main", cfg))
@@ -437,6 +468,13 @@ def run_scorecard(out_dir: Path, suite: str = "full", seed: int = 0, jobs: int =
     work_dir.mkdir(parents=True, exist_ok=True)
     old_env = os.environ.get("MORTISE_OFFLINE")
     os.environ["MORTISE_OFFLINE"] = "1"  # 考卷不連網：UVDoc 有快取就用、沒有就不用（引擎版本會記下是哪一種）
+    # 考卷不用 Claude：結果不能取決於這台機器剛好有沒有憑證。環境已經設了（例如學習系統的 replay）就照它；子行程會繼承
+    old_ai = os.environ.get("MORTISE_PIPELINE_AI")
+    os.environ.setdefault("MORTISE_PIPELINE_AI", "off")
+    ai_state = _ai_state(cfg)
+    from . import machine as _machine
+
+    fingerprint = _machine.fingerprint()
     t0 = time.time()
     load0 = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
     results: list[dict] = []
@@ -470,6 +508,8 @@ def run_scorecard(out_dir: Path, suite: str = "full", seed: int = 0, jobs: int =
             os.environ.pop("MORTISE_OFFLINE", None)
         else:
             os.environ["MORTISE_OFFLINE"] = old_env
+        if old_ai is None:
+            os.environ.pop("MORTISE_PIPELINE_AI", None)
         if tmp is not None:
             shutil.rmtree(tmp, ignore_errors=True)
     wall = time.time() - t0
@@ -485,7 +525,11 @@ def run_scorecard(out_dir: Path, suite: str = "full", seed: int = 0, jobs: int =
         "seed": int(seed),
         "outputs": list(outputs),
         "created": _dt.datetime.now().isoformat(timespec="seconds"),
-        "machine": {"cpus": os.cpu_count(), "python": platform.python_version(), "system": platform.system(), "load_at_start": load0, "jobs": jobs},
+        "machine": {"cpus": os.cpu_count(), "python": platform.python_version(), "system": platform.system(), "load_at_start": load0, "jobs": jobs,
+                    "fingerprint": fingerprint},
+        # 有沒有用 Claude：評分子行程裡實際拿到的供應商（全部是 NullProvider 才確定沒用）
+        "ai": {**ai_state, "providers": sorted({str((r.get("ai") or {}).get("provider")) for r in results}) or [ai_state["provider"]],
+               "pipeline_ai_in_workers": sorted({str((r.get("ai") or {}).get("pipeline_ai")) for r in results})},
         "wall_seconds": round(wall, 1),
         "items": [asdict(it) for it in items],
         "exam": exam_fingerprint(items, fixtures),
@@ -527,6 +571,20 @@ def _fmt(v: Optional[float], unit: str) -> str:
     return f"{v:.2f}"
 
 
+def _machine_summary(fp: Optional[dict]) -> str:
+    from . import machine as _machine
+
+    return _machine.summary(fp) if fp else "沒有記機器指紋（較早的成績單）"
+
+
+def _ai_summary(ai: Optional[dict]) -> str:
+    if not ai:
+        return "沒有記（較早的成績單）"
+    providers = ai.get("providers") or [ai.get("provider")]
+    used = "沒有用（流水線拿到的都是 NullProvider）" if providers == ["NullProvider"] else f"流水線拿到的供應商：{'、'.join(map(str, providers))}"
+    return f"MORTISE_PIPELINE_AI={ai.get('pipeline_ai') or '沒設'}、MORTISE_AI={ai.get('ai') or '沒設'}；{used}"
+
+
 def render_markdown(card: dict) -> str:
     eng = card["engine"]
     L = [f"# Mortise 成績單：{eng['name']}", "", f"- 引擎版本：`{eng['version']}`",
@@ -534,6 +592,8 @@ def render_markdown(card: dict) -> str:
          f"- 產生時間：{card['created']}；總時間 {card['wall_seconds']:.0f} 秒（{card['machine']['cpus']} 核，同時跑 {card['machine']['jobs']} 份；"
          f"開始時的負載 {format(card['machine']['load_at_start'], '.2f') if card['machine']['load_at_start'] is not None else '—'}）",
          f"- 考卷指紋：`{(card.get('exam') or {}).get('hash', '—')}`（考卷檔與出題、評分程式的雜湊；不同時兩份成績單不能直接比）",
+         f"- 機器：{_machine_summary((card.get('machine') or {}).get('fingerprint'))}（機器指紋不同的兩份成績單不可以逐項比）",
+         f"- Claude：{_ai_summary(card.get('ai'))}",
          "- 方向：↑ 越高越好，↓ 越低越好。「影像題」是截圖、掃描、照片（原生 PDF 不經過文字辨識，不算在文字與四角裡）。", "",
          "## 重點", "", "| 項目 | 方向 | 單位 | 分數 | 題數 | 範圍 |", "|---|---|---|---|---|---|"]
     for k, h in card["headline"].items():
@@ -622,9 +682,113 @@ def exam_diff(old: dict, new: dict) -> dict[str, Any]:
     return {"same": not notes, "notes": notes}
 
 
-def compare(old: dict, new: dict, gates: Optional[dict[str, str]] = None, allow_missing: bool = False) -> dict[str, Any]:
+def machine_check(old: dict, new: dict) -> dict[str, Any]:
+    """兩份成績單是不是同一台機器跑的（比機器指紋的雜湊）。same：True 相同、False 不同、None 至少一份沒有記（較早的成績單）。"""
+    from . import machine as _machine
+
+    fo = (old.get("machine") or {}).get("fingerprint")
+    fn = (new.get("machine") or {}).get("fingerprint")
+    if not fo or not fn:
+        return {"same": None, "old": (fo or {}).get("hash"), "new": (fn or {}).get("hash"), "notes": _machine.diff(fo, fn)}
+    same = fo.get("hash") == fn.get("hash")
+    return {"same": same, "old": fo.get("hash"), "new": fn.get("hash"), "notes": [] if same else _machine.diff(fo, fn)}
+
+
+# 輸入類型 → 學習系統的輸入分組（docs/design/learning-system.md 1.2）。題目自己記了 groups 就用它（評測站之後會記）；
+# 沒記的依干擾種類推：①把圖片檔的掃描判成 photo，所以 scan 也是照片分組；原生 PDF 與包成 PDF 的掃描是 scanned_pdf。
+_CATEGORY_GROUPS = {"screenshot": ("screenshot",), "photo": ("photo",), "scan": ("photo",), "curved": ("photo",),
+                    "native": ("scanned_pdf",), "scan_pdf": ("scanned_pdf",)}
+
+
+def item_groups(ev: dict) -> tuple[str, ...]:
+    """一題的頁面屬於哪些輸入分組（排序、去重）。推不出來回空的 tuple（逐項比較時當成「沒有啟用的分組」，一律要求恰好相同）。"""
+    g = ev.get("groups")
+    if isinstance(g, dict):
+        g = list(g.values())
+    if isinstance(g, (list, tuple)) and g:
+        return tuple(sorted({str(x) for x in g if x}))
+    return _CATEGORY_GROUPS.get(str(ev.get("category")), ())
+
+
+def exact_compare(old: dict, new: dict, exact: bool = True, no_regress: bool = False, enabled_groups: Optional[list[str]] = None,
+                  tol: float = EXACT_TOL) -> dict[str, Any]:
+    """逐題逐項比內容指標（CONTENT_METRICS；計時指標不比）。不取平均：每一題、每一個指標各自比。
+
+    - exact（--exact）：恰好相同（差的絕對值 ≤ tol）。一邊有、一邊沒有的指標，缺題、多題，錯誤清單不同，都算不同。
+    - no_regress（--no-regress）：新的不比舊的差（依指標方向；容許 tol）。進步可以；舊的有、新的沒有的指標或題目、
+      新出現的錯誤算退步；新的多出來的題目與指標不算。
+    - 兩個一起用：題目的輸入分組和 enabled_groups 有交集的，只要求不退步；其他題目要求恰好相同
+      （學習系統的關卡：啟用模型的分組不可以退步，沒啟用的分組必須一個位元都沒動）。沒給 enabled_groups 時所有題目都只要求不退步。
+    回傳 ok（沒有任何不同或退步）與 differences（每一筆：題目、指標、舊值、新值、種類、用哪一種比法）。"""
+    if not exact and not no_regress:
+        raise ValueError("exact 與 no_regress 至少要一個")
+    ko = {e["key"]: e for e in old["evaluations"]}
+    kn = {e["key"]: e for e in new["evaluations"]}
+    enabled = None if enabled_groups is None else {str(g) for g in enabled_groups}
+
+    def mode_of(ev: dict) -> str:
+        if exact and no_regress:
+            touched = enabled is None or bool(set(item_groups(ev)) & enabled)
+            return "no_regress" if touched else "exact"
+        return "exact" if exact else "no_regress"
+
+    diffs: list[dict[str, Any]] = []
+    modes: dict[str, int] = {}
+    compared = 0
+    seen: set[str] = set()
+    for k, eo in ko.items():
+        mode = mode_of(eo)
+        modes[mode] = modes.get(mode, 0) + 1
+        en = kn.get(k)
+        if en is None:
+            diffs.append({"kind": "missing_item", "key": k, "metric": None, "old": None, "new": None, "mode": mode})
+            continue
+        a, b = eo.get("metrics") or {}, en.get("metrics") or {}
+        seen |= set(a) | set(b)
+        for m in sorted((set(a) | set(b)) & CONTENT_METRICS):
+            va, vb = a.get(m), b.get(m)
+            oka, okb = _valid(va), _valid(vb)
+            if not oka and not okb:
+                continue
+            compared += 1
+            if oka and not okb:
+                diffs.append({"kind": "missing_metric", "key": k, "metric": m, "old": float(va), "new": None, "mode": mode})
+            elif okb and not oka:
+                if mode == "exact":
+                    diffs.append({"kind": "extra_metric", "key": k, "metric": m, "old": None, "new": float(vb), "mode": mode})
+            else:
+                d = float(vb) - float(va)
+                if mode == "exact":
+                    if abs(d) > tol:
+                        diffs.append({"kind": "changed", "key": k, "metric": m, "old": float(va), "new": float(vb), "delta": d, "mode": mode})
+                else:
+                    info = metric_info(m)
+                    worse = -d if (info is None or info.higher_is_better) else d
+                    if worse > tol:
+                        diffs.append({"kind": "worse", "key": k, "metric": m, "old": float(va), "new": float(vb), "delta": d, "mode": mode})
+    for k, en in kn.items():
+        if k not in ko:
+            mode = mode_of(en)
+            if mode == "exact":
+                diffs.append({"kind": "extra_item", "key": k, "metric": None, "old": None, "new": None, "mode": mode})
+    err = lambda card: {(str(e.get("sample", "")), str(e.get("where", ""))) for e in card.get("errors", [])}  # noqa: E731
+    eo_, en_ = err(old), err(new)
+    for s, w in sorted(en_ - eo_):
+        diffs.append({"kind": "new_error", "key": f"{s}|{w}", "metric": None, "old": None, "new": None, "mode": "exact" if not no_regress else "no_regress"})
+    if exact and not no_regress:
+        for s, w in sorted(eo_ - en_):
+            diffs.append({"kind": "gone_error", "key": f"{s}|{w}", "metric": None, "old": None, "new": None, "mode": "exact"})
+    return {"mode": "+".join(n for n, on in (("exact", exact), ("no_regress", no_regress)) if on), "enabled_groups": sorted(enabled) if enabled is not None else None,
+            "tol": tol, "items": len(ko), "item_modes": modes, "compared": compared, "differences": diffs, "ok": not diffs,
+            "not_compared": sorted(m for m in seen if m not in CONTENT_METRICS)}
+
+
+def compare(old: dict, new: dict, gates: Optional[dict[str, str]] = None, allow_missing: bool = False, exact: bool = False,
+            no_regress: bool = False, enabled_groups: Optional[list[str]] = None) -> dict[str, Any]:
     """比較兩份成績單。回傳每個範圍每個指標的變化（配對平均），與超過門檻的退步。
-    缺題、缺指標（設了門檻的）、新的錯誤也算超過門檻的退步（allow_missing=True 時只列出，見開頭「四、比較」）。"""
+    缺題、缺指標（設了門檻的）、新的錯誤也算超過門檻的退步（allow_missing=True 時只列出，見開頭「四、比較」）。
+    exact／no_regress 另做逐題逐項的比較（exact_compare；allow_missing 不影響它），結果在 "exact"。
+    兩份的機器指紋比對結果在 "machine"（不同時命令列結束碼 3）。"""
     gates = DEFAULT_GATES if gates is None else gates
     for c in (old, new):
         if c.get("schema") != SCHEMA:
@@ -684,7 +848,10 @@ def compare(old: dict, new: dict, gates: Optional[dict[str, str]] = None, allow_
         pr["status"] = "warning" if allow_missing else "regression"
         if not allow_missing:
             regressions.append(pr)
-    return {"old": {"version": old["engine"]["version"], "name": old["engine"]["name"], "suite": old.get("suite")},
+    ai_o, ai_n = (old.get("ai") or {}).get("pipeline_ai"), (new.get("ai") or {}).get("pipeline_ai")
+    return {"exact": exact_compare(old, new, exact, no_regress, enabled_groups) if (exact or no_regress) else None,
+            "machine": machine_check(old, new), "ai": {"old": ai_o, "new": ai_n, "same": ai_o == ai_n},
+            "old": {"version": old["engine"]["version"], "name": old["engine"]["name"], "suite": old.get("suite")},
             "new": {"version": new["engine"]["version"], "name": new["engine"]["name"], "suite": new.get("suite")},
             "common": len(common), "only_old": only_old, "only_new": only_new,
             "same_engine": old["engine"]["version"] == new["engine"]["version"], "same_seed": old.get("seed") == new.get("seed"),
@@ -711,6 +878,17 @@ def render_compare(res: dict) -> str:
         L.append("- **注意：兩份的種子不同，題目的影像不一樣，比較只供參考。**")
     if not res.get("same_outputs", True):
         L.append("- **注意：兩份要求的輸出格式不同（例如快速版與完整版），⑦還原度總分取最差的格式，不能直接比；請比各格式自己的分數。**")
+    mc = res.get("machine") or {}
+    if mc.get("same") is False:
+        L.append(f"- **機器指紋不同（`{mc.get('old')}` → `{mc.get('new')}`）：兩份成績單不是在同一台機器上跑的，不可比（結束碼 3）。"
+                 "不同的地方：" + "；".join(mc.get("notes") or ["不明"]) + "。請在同一台機器上把兩份都重跑一次再比。**")
+    elif mc.get("same") is None:
+        L.append("- 注意：" + "；".join(mc.get("notes") or ["無法確認是同一台機器"]) + "（--exact／--no-regress 時結束碼 3）。")
+    else:
+        L.append(f"- 同一台機器（機器指紋 `{mc.get('new')}`）。")
+    ai = res.get("ai") or {}
+    if ai and not ai.get("same", True):
+        L.append(f"- **注意：兩份的 MORTISE_PIPELINE_AI 不同（{ai.get('old') or '沒設'} → {ai.get('new') or '沒設'}），流水線有沒有用 Claude 可能不同。**")
     if res["same_engine"]:
         L.append("- 兩份是同一個引擎版本（差異只可能來自處理時間）。")
     if res.get("problems"):
@@ -737,11 +915,45 @@ def render_compare(res: dict) -> str:
         L.append(f"| {scope} | {info.label} | {'↑' if info.higher_is_better else '↓'} | {_fmt(r['old'], info.unit)} | {_fmt(r['new'], info.unit)} | {delta} | "
                  f"{r['gate'] or '—'} | {r['n']} | {txt[r['status']]} |")
     L.append("")
+    ex = res.get("exact")
+    if ex:
+        L += _render_exact(ex)
     if res["regressions"]:
         L.append(f"**結論：有 {len(res['regressions'])} 項退步超過門檻（含缺題、缺指標、新的錯誤），不建議採用新版本。**")
+    elif ex and not ex["ok"]:
+        L.append(f"**結論：平均沒有超過門檻的退步，但逐題逐項比較有 {len(ex['differences'])} 處{'不同' if ex['mode'] == 'exact' else '不同或退步'}（見上），不通過。**")
     else:
         L.append("結論：沒有超過門檻的退步，可以採用新版本（仍請看一下上面標粗體的小退步與注意事項）。")
     return "\n".join(L) + "\n"
+
+
+_EXACT_KINDS = {"missing_item": "缺題（舊的有、新的沒有）", "extra_item": "多題（新的有、舊的沒有）", "missing_metric": "缺指標（舊的有、新的沒有）",
+                "extra_metric": "多了指標（新的有、舊的沒有）", "changed": "數值不同", "worse": "退步", "new_error": "新的錯誤", "gone_error": "舊的錯誤不見了"}
+
+
+def _render_exact(ex: dict, limit: int = 200) -> list[str]:
+    how = {"exact": "逐題逐項恰好相同", "no_regress": "逐題逐項不退步", "exact+no_regress": "啟用的分組逐題逐項不退步、其他分組恰好相同"}[ex["mode"]]
+    L = ["## 逐題逐項比較", "", f"- 比法：{how}（只比內容指標，容許 {ex['tol']:g} 的浮點誤差；計時指標不比）"]
+    if ex["mode"] == "exact+no_regress":
+        groups = "全部分組（沒給 --enabled-groups）" if ex["enabled_groups"] is None else ("、".join(ex["enabled_groups"]) or "沒有")
+        L.append(f"- 啟用的分組：{groups}；只要求不退步的題目 {ex['item_modes'].get('no_regress', 0)} 題，要求恰好相同的 {ex['item_modes'].get('exact', 0)} 題")
+    L.append(f"- 比了 {ex['items']} 題、{ex['compared']} 個（題目 × 指標）數字")
+    if ex["not_compared"]:
+        L.append("- 沒有比的指標（計時指標，或不在內容指標白名單裡）：" + "、".join(ex["not_compared"]))
+    if ex["ok"]:
+        L += ["", "**逐題逐項：全部相同（或沒有退步）。**", ""]
+        return L
+    L += ["", f"**逐題逐項：{len(ex['differences'])} 處不同{'或退步' if 'no_regress' in ex['mode'] else ''}。**", "",
+          "| 題目 | 指標 | 舊 | 新 | 差 | 種類 | 比法 |", "|---|---|---|---|---|---|---|"]
+    fmt = lambda v: "—" if v is None else f"{v:.10g}"  # noqa: E731
+    for d in ex["differences"][:limit]:
+        delta = f"{d['delta']:+.3g}" if d.get("delta") is not None else "—"
+        L.append(f"| {d['key']} | {d['metric'] or '—'} | {fmt(d['old'])} | {fmt(d['new'])} | {delta} | {_EXACT_KINDS.get(d['kind'], d['kind'])} | "
+                 f"{'恰好相同' if d['mode'] == 'exact' else '不退步'} |")
+    if len(ex["differences"]) > limit:
+        L.append(f"| …另有 {len(ex['differences']) - limit} 處 | | | | | | |")
+    L.append("")
+    return L
 
 
 # ====================================================================== 最新成績單（給 GET /api/engine）
@@ -791,12 +1003,19 @@ def main_cli(argv: list[str], say: Callable[[str], None]) -> int:
         ap.add_argument("--md", type=Path, help="把比較結果另存成 Markdown")
         ap.add_argument("--allow-missing", action="store_true", help="缺題、缺指標、新的錯誤只列出、不算退步（確定是故意的時候才用）")
         ap.add_argument("--strict-exam", action="store_true", help="兩份成績單的考卷（考卷檔、出題與評分程式）不同時，結束碼是 3")
+        ap.add_argument("--exact", action="store_true",
+                        help="逐題逐項比內容指標，要恰好相同（容許 1e-9；計時指標不比；缺題、多題算不同）；不同時結束碼 1")
+        ap.add_argument("--no-regress", action="store_true",
+                        help="逐題逐項比內容指標，新的不可以比舊的差（容許 1e-9）；和 --exact 一起用時，--enabled-groups 以外的題目要恰好相同")
+        ap.add_argument("--enabled-groups", default=None,
+                        help="和 --exact --no-regress 一起用：啟用模型的輸入分組（逗號分隔：screenshot、photo、scanned_pdf），這些分組的題目只要求不退步")
         a = ap.parse_args(argv[1:])
+        groups = None if a.enabled_groups is None else [g.strip() for g in a.enabled_groups.split(",") if g.strip()]
         try:
             old = json.loads(a.old.read_text(encoding="utf-8"))
             new = json.loads(a.new.read_text(encoding="utf-8"))
             gates = parse_gates(a.gate, a.gates, {} if a.no_default_gates else None)
-            res = compare(old, new, gates, allow_missing=a.allow_missing)
+            res = compare(old, new, gates, allow_missing=a.allow_missing, exact=a.exact, no_regress=a.no_regress, enabled_groups=groups)
         except (OSError, ValueError, KeyError, TypeError) as e:
             print(f"無法比較：{e}", file=sys.stderr)
             return 2
@@ -804,9 +1023,20 @@ def main_cli(argv: list[str], say: Callable[[str], None]) -> int:
         print(text)
         if a.md:
             a.md.write_text(text, encoding="utf-8")
+        mc = res["machine"]
+        if mc["same"] is False:
+            print(f"機器指紋不同（{mc['old']} → {mc['new']}）：這兩份成績單不是在同一台機器上跑的，數字不可以互相比。"
+                  f"不同的地方：{'；'.join(mc['notes'])}。請在同一台機器上把兩份都重跑一次再比。", file=sys.stderr)
+            return 3
+        if (a.exact or a.no_regress) and mc["same"] is None:
+            print(f"--exact／--no-regress 需要兩份成績單都記了機器指紋（{'；'.join(mc['notes'])}）：無法確認是同一台機器，不可比。", file=sys.stderr)
+            return 3
         if a.strict_exam and res["exam"]["same"] is not True:
             print("考卷不同（--strict-exam）：這兩份成績單不能拿來決定要不要採用。", file=sys.stderr)
             return 3
+        if res["exact"] is not None and not res["exact"]["ok"]:
+            print(f"逐題逐項比較：{len(res['exact']['differences'])} 處不同或退步（見報表的「逐題逐項比較」）。", file=sys.stderr)
+            return 1
         return 1 if res["regressions"] else 0
     ap = argparse.ArgumentParser(prog="python -m mortise.eval scorecard", description="用固定考卷給目前的引擎打成績")
     ap.add_argument("--quick", action="store_true", help="快速考卷（4 核機器約 3 分鐘內）")

@@ -1,0 +1,266 @@
+"""成績單的逐題逐項比較（compare --exact／--no-regress）、內容指標白名單、機器指紋與「考卷不用 Claude」的預設。
+
+全部用小的假成績單（JSON），不跑流水線。"""
+
+from __future__ import annotations
+
+import copy
+import getpass
+import json
+import os
+import socket
+from pathlib import Path
+
+import pytest
+
+from mortise.eval import machine as MACH
+from mortise.eval import scorecard as S
+
+
+def _fp(**over) -> dict:
+    """假的機器指紋（欄位與 machine.fingerprint() 相同；hash 依內容重算）。"""
+    fp = {"format": MACH.FORMAT, "system": "Linux", "arch": "x86_64", "os": "測試發行版 1.0", "libc": "glibc 2.39",
+          "cpu": {"model": "測試處理器", "cores": 4, "flags": "0123abcd"}, "python": "3.13.0 (CPython)",
+          "packages": {"numpy": "2.0.0", "onnxruntime": "1.20.0"}, "blas": "openblas 0.3", "libreoffice": "LibreOffice 1.0",
+          "fonts": {"count": 3, "hash": "aaaaaaaaaaaa"}}
+    fp.update(over)
+    fp["hash"] = MACH.fingerprint_hash(fp)
+    return fp
+
+
+def _card(evals: list[tuple[str, str, dict]], fp: dict | None = None, errors: list | None = None, version: str = "v1") -> dict:
+    ev = [{"key": f"{s}|{v}", "sample": s, "group": "g", "variant": v, "category": S.category(v), "pages": 1, "seconds": 3.0, "metrics": dict(m)}
+          for s, v, m in evals]
+    card = {"schema": S.SCHEMA, "engine": {"version": version, "name": "測試-00", "components": {}}, "suite": "quick", "seed": 0,
+            "outputs": ["pdf"], "evaluations": ev, "errors": errors or [], "ai": {"pipeline_ai": "off"}}
+    card["machine"] = {"cpus": 4, "jobs": 2, "load_at_start": 0.5}
+    if fp is not None:
+        card["machine"]["fingerprint"] = fp
+    return card
+
+
+BASE = [("a.pdf", "screenshot", {"page_cer": 0.05, "e2e_score": 0.80, "fmt_pdf": 0.9, "seconds_per_page": 10.0, "quad_ms": 12.0}),
+        ("a.pdf", "photo", {"page_cer": 0.10, "e2e_score": 0.60, "quad_success": 1.0, "seconds_per_page": 20.0}),
+        ("b.pdf", "native", {"e2e_score": 0.95, "fmt_pdf": 0.97, "seconds_per_page": 5.0})]
+
+
+def _write(tmp_path: Path, name: str, card: dict) -> str:
+    p = tmp_path / name
+    p.write_text(json.dumps(card, ensure_ascii=False), encoding="utf-8")
+    return str(p)
+
+
+def _cli(tmp_path: Path, old: dict, new: dict, *flags: str) -> int:
+    return S.main_cli(["compare", _write(tmp_path, "old.json", old), _write(tmp_path, "new.json", new), *flags], lambda s: None)
+
+
+def _set(card: dict, key: str, metric: str, value) -> dict:
+    c = copy.deepcopy(card)
+    ev = next(e for e in c["evaluations"] if e["key"] == key)
+    if value is None:
+        ev["metrics"].pop(metric, None)
+    else:
+        ev["metrics"][metric] = value
+    return c
+
+
+# ====================================================================== 白名單
+
+
+def test_content_metrics_whitelist_excludes_timing():
+    assert "seconds_per_page" not in S.CONTENT_METRICS and "quad_ms" not in S.CONTENT_METRICS
+    for k, info in S.SC_METRICS.items():
+        assert (k in S.CONTENT_METRICS) == (info.unit not in S.TIMING_UNITS), k
+    assert {"page_cer", "e2e_score", "fmt_pdf", "quad_success", "bold_accuracy", "font_top1", "composite"} <= S.CONTENT_METRICS
+
+
+# ====================================================================== --exact
+
+
+def test_exact_identical_is_zero(tmp_path):
+    fp = _fp()
+    a = _card(BASE, fp)
+    assert _cli(tmp_path, a, copy.deepcopy(a), "--exact") == 0
+    res = S.compare(a, a, exact=True)
+    assert res["exact"]["ok"] and res["exact"]["compared"] == 8 and res["machine"]["same"] is True
+    assert res["exact"]["not_compared"] == ["quad_ms", "seconds_per_page"]
+    text = S.render_compare(res)
+    assert "逐題逐項：全部相同" in text and "同一台機器" in text
+
+
+def test_exact_content_metric_off_by_1e6_fails(tmp_path):
+    a = _card(BASE, _fp())
+    b = _set(a, "a.pdf|photo", "e2e_score", 0.60 + 1e-6)  # 進步也不行：--exact 要恰好相同
+    assert _cli(tmp_path, a, b, "--exact") == 1
+    assert _cli(tmp_path, a, b) == 0  # 一般的 compare（平均、門檻）照舊放行：行為不變
+    diffs = S.compare(a, b, exact=True)["exact"]["differences"]
+    assert [(d["key"], d["metric"], d["kind"]) for d in diffs] == [("a.pdf|photo", "e2e_score", "changed")]
+    assert abs(diffs[0]["delta"] - 1e-6) < 1e-12
+    md = tmp_path / "cmp.md"
+    assert S.main_cli(["compare", _write(tmp_path, "o.json", a), _write(tmp_path, "n.json", b), "--exact", "--md", str(md)], lambda s: None) == 1
+    assert "a.pdf|photo | e2e_score" in md.read_text(encoding="utf-8") and "不通過" in md.read_text(encoding="utf-8")
+
+
+def test_exact_ignores_timing_and_float_noise(tmp_path):
+    a = _card(BASE, _fp())
+    b = _set(a, "a.pdf|screenshot", "seconds_per_page", 99.0)
+    b = _set(b, "a.pdf|screenshot", "quad_ms", 1.0)
+    b = _set(b, "b.pdf|native", "seconds_per_page", 0.1)
+    b["evaluations"][0]["seconds"] = 123.0
+    assert _cli(tmp_path, a, b, "--exact") == 0
+    c = _set(a, "a.pdf|screenshot", "page_cer", 0.05 + 1e-12)  # 1e-9 以內的浮點誤差
+    assert _cli(tmp_path, a, c, "--exact") == 0
+
+
+def test_exact_missing_extra_items_metrics_and_errors(tmp_path):
+    a = _card(BASE, _fp())
+    fewer = copy.deepcopy(a)
+    fewer["evaluations"] = fewer["evaluations"][:2]
+    assert _cli(tmp_path, a, fewer, "--exact") == 1  # 缺題
+    assert _cli(tmp_path, fewer, a, "--exact") == 1  # 多題
+    assert _cli(tmp_path, fewer, a, "--exact", "--allow-missing") == 1  # --allow-missing 不影響逐項比較
+    assert _cli(tmp_path, a, _set(a, "b.pdf|native", "fmt_pdf", None), "--exact") == 1  # 缺指標
+    assert _cli(tmp_path, a, _set(a, "b.pdf|native", "page_cer", 0.0), "--exact") == 1  # 多了指標
+    nan = _set(_set(a, "b.pdf|native", "page_cer", float("nan")), "b.pdf|native", "page_cer", None)
+    assert _cli(tmp_path, a, nan, "--exact") == 0  # 兩邊都沒有：不算
+    err = copy.deepcopy(a)
+    err["errors"] = [{"sample": "a.pdf", "where": "synth_photo", "error": "ValueError: x"}]
+    kinds = [d["kind"] for d in S.compare(a, err, exact=True)["exact"]["differences"]]
+    assert kinds == ["new_error"] and _cli(tmp_path, a, err, "--exact") == 1
+    assert [d["kind"] for d in S.compare(err, a, exact=True)["exact"]["differences"]] == ["gone_error"]
+    assert _cli(tmp_path, err, a, "--no-regress") == 0  # 錯誤不見了不是退步
+
+
+# ====================================================================== 機器指紋
+
+
+def test_machine_fingerprint_differs_exit_3(tmp_path):
+    a = _card(BASE, _fp())
+    b = copy.deepcopy(a)
+    b["machine"]["fingerprint"] = _fp(packages={"numpy": "2.1.0", "onnxruntime": "1.20.0"})
+    assert _cli(tmp_path, a, b) == 3  # 一般的 compare 也是：不同機器的數字不可以比
+    assert _cli(tmp_path, a, b, "--exact") == 3
+    assert _cli(tmp_path, a, b, "--no-regress", "--gate", "page_cer=off") == 3
+    res = S.compare(a, b)
+    assert res["machine"]["same"] is False and any("numpy" in n for n in res["machine"]["notes"])
+    assert "機器指紋不同" in S.render_compare(res)
+    # 只差在 load、jobs 這類不是指紋的欄位：同一台機器
+    c = copy.deepcopy(a)
+    c["machine"]["load_at_start"] = 3.0
+    c["machine"]["jobs"] = 1
+    assert _cli(tmp_path, a, c, "--exact") == 0
+    # 較早的成績單沒有指紋：一般的 compare 照舊（只提醒）；逐項比較不可比
+    old = _card(BASE)
+    assert _cli(tmp_path, old, a) == 0
+    assert _cli(tmp_path, old, a, "--exact") == 3
+    assert S.compare(old, a)["machine"]["same"] is None
+
+
+def test_real_fingerprint_has_no_host_or_user_names():
+    fp = MACH.fingerprint(refresh=True, libreoffice=lambda: "LibreOffice 測試")
+    assert fp["hash"] == MACH.fingerprint_hash(fp) and len(fp["hash"]) == 12
+    assert fp["cpu"]["cores"] == os.cpu_count() and fp["packages"]["numpy"]
+    assert fp["fonts"]["hash"] is None or len(fp["fonts"]["hash"]) == 12
+    blob = json.dumps(fp, ensure_ascii=False)
+    host = socket.gethostname()
+    if len(host) >= 3:
+        assert host not in blob
+    try:
+        user = getpass.getuser()
+    except Exception:  # noqa: BLE001
+        user = ""
+    if len(user) >= 3:
+        assert user not in blob
+    assert str(Path.home()) not in blob and "/" not in json.dumps(fp["fonts"])  # 沒有路徑
+    assert MACH.diff(fp, copy.deepcopy(fp)) == []
+    other = copy.deepcopy(fp)
+    other["cpu"]["cores"] = (fp["cpu"]["cores"] or 1) + 1
+    other["hash"] = MACH.fingerprint_hash(other)
+    assert other["hash"] != fp["hash"] and any("核心數" in n for n in MACH.diff(fp, other))
+    assert "指紋" in MACH.summary(fp)
+    MACH.fingerprint(refresh=True)  # 不留下測試用的 LibreOffice 版本在快取裡
+
+
+# ====================================================================== --no-regress
+
+
+def test_no_regress_semantics(tmp_path):
+    a = _card(BASE, _fp())
+    better = _set(_set(a, "a.pdf|photo", "e2e_score", 0.7), "a.pdf|screenshot", "page_cer", 0.01)  # ↑ 越高越好變高、↓ 越低越好變低
+    assert _cli(tmp_path, a, better, "--no-regress") == 0
+    assert _cli(tmp_path, a, better, "--exact") == 1  # 進步也不是「恰好相同」
+    worse_up = _set(a, "a.pdf|photo", "e2e_score", 0.60 - 1e-6)
+    assert _cli(tmp_path, a, worse_up, "--no-regress") == 1
+    worse_down = _set(a, "a.pdf|screenshot", "page_cer", 0.05 + 1e-6)
+    assert _cli(tmp_path, a, worse_down, "--no-regress") == 1
+    d = S.compare(a, worse_down, no_regress=True)["exact"]["differences"]
+    assert [(x["key"], x["metric"], x["kind"]) for x in d] == [("a.pdf|screenshot", "page_cer", "worse")]
+    assert _cli(tmp_path, a, _set(a, "a.pdf|photo", "seconds_per_page", 999.0), "--no-regress") == 0  # 時間不比
+    assert _cli(tmp_path, a, _set(a, "a.pdf|photo", "quad_success", None), "--no-regress") == 1  # 舊的有、新的沒有
+    assert _cli(tmp_path, a, _set(a, "b.pdf|native", "page_cer", 0.0), "--no-regress") == 0  # 新的多了指標：可以
+    fewer = copy.deepcopy(a)
+    fewer["evaluations"] = fewer["evaluations"][:2]
+    assert _cli(tmp_path, a, fewer, "--no-regress") == 1  # 缺題
+    assert _cli(tmp_path, fewer, a, "--no-regress") == 0  # 新的多做的題目不算退步
+    # 逐題比、不取平均：一題進步、一題退步，平均不變也要擋
+    mixed = _set(_set(a, "a.pdf|screenshot", "e2e_score", 0.85), "a.pdf|photo", "e2e_score", 0.55)
+    assert _cli(tmp_path, a, mixed, "--no-regress") == 1
+
+
+def test_exact_plus_no_regress_with_enabled_groups(tmp_path):
+    """學習系統的同機關卡：啟用模型的分組只要求不退步，其他分組必須恰好相同（隔離）。"""
+    a = _card(BASE, _fp())
+    shot_better = _set(a, "a.pdf|screenshot", "e2e_score", 0.9)
+    flags = ("--exact", "--no-regress", "--enabled-groups", "screenshot")
+    assert _cli(tmp_path, a, shot_better, *flags) == 0
+    assert _cli(tmp_path, a, _set(a, "a.pdf|screenshot", "e2e_score", 0.7), *flags) == 1  # 啟用的分組退步
+    photo_better = _set(a, "a.pdf|photo", "e2e_score", 0.9)  # 沒啟用的分組：連進步都不行（截圖的模型動到了照片）
+    assert _cli(tmp_path, a, photo_better, *flags) == 1
+    res = S.compare(a, photo_better, exact=True, no_regress=True, enabled_groups=["screenshot"])
+    assert res["exact"]["item_modes"] == {"no_regress": 1, "exact": 2}
+    assert [(x["key"], x["mode"], x["kind"]) for x in res["exact"]["differences"]] == [("a.pdf|photo", "exact", "changed")]
+    assert "啟用的分組：screenshot" in S.render_compare(res)
+    assert _cli(tmp_path, a, photo_better, "--exact", "--no-regress", "--enabled-groups", "screenshot,photo") == 0
+    assert _cli(tmp_path, a, photo_better, "--exact", "--no-regress") == 0  # 沒給分組：全部只要求不退步
+    # 題目自己記了 groups 就用它，不用干擾種類推
+    tagged = copy.deepcopy(a)
+    next(e for e in tagged["evaluations"] if e["key"] == "a.pdf|photo")["groups"] = ["screenshot"]
+    tagged_better = _set(tagged, "a.pdf|photo", "e2e_score", 0.9)
+    assert _cli(tmp_path, tagged, tagged_better, *flags) == 0
+    assert S.item_groups({"category": "scan"}) == ("photo",) and S.item_groups({"category": "native"}) == ("scanned_pdf",)
+    assert S.item_groups({"category": "curved", "groups": {"0": "photo", "1": "screenshot"}}) == ("photo", "screenshot")
+    assert S.item_groups({"category": "不認得"}) == ()
+    with pytest.raises(ValueError):
+        S.exact_compare(a, a, exact=False, no_regress=False)
+
+
+# ====================================================================== 考卷不用 Claude
+
+
+def test_scorecard_header_records_machine_and_pipeline_ai(tmp_path, monkeypatch):
+    monkeypatch.setenv("MORTISE_PIPELINE_AI", "x")
+    monkeypatch.delenv("MORTISE_PIPELINE_AI")
+    card = S.run_scorecard(tmp_path / "out", "quick", jobs=1, items=[], outputs=["pdf"])
+    assert "MORTISE_PIPELINE_AI" not in os.environ  # 跑完還原
+    assert card["ai"]["pipeline_ai"] == "off" and card["machine"]["fingerprint"]["hash"] == MACH.fingerprint()["hash"]
+    data = json.loads(Path(card["_paths"]["json"]).read_text(encoding="utf-8"))
+    assert data["machine"]["fingerprint"]["hash"] == card["machine"]["fingerprint"]["hash"]
+    md = Path(card["_paths"]["md"]).read_text(encoding="utf-8")
+    assert "MORTISE_PIPELINE_AI=off" in md and "指紋 `" in md
+    monkeypatch.setenv("MORTISE_PIPELINE_AI", "replay")  # 環境已經設了就照它
+    card = S.run_scorecard(tmp_path / "out2", "quick", jobs=1, items=[], outputs=["pdf"])
+    assert card["ai"]["pipeline_ai"] == "replay" and os.environ["MORTISE_PIPELINE_AI"] == "replay"
+
+
+def test_eval_main_defaults_pipeline_ai_off(tmp_path, monkeypatch):
+    from mortise.eval.__main__ import main
+
+    monkeypatch.setenv("MORTISE_PIPELINE_AI", "x")
+    monkeypatch.delenv("MORTISE_PIPELINE_AI")
+    a = _card(BASE, _fp())
+    p = _write(tmp_path, "a.json", a)
+    assert main(["scorecard", "compare", p, p, "--exact"]) == 0
+    assert os.environ.get("MORTISE_PIPELINE_AI") == "off"
+    monkeypatch.setenv("MORTISE_PIPELINE_AI", "replay")
+    assert main(["scorecard", "compare", p, p]) == 0
+    assert os.environ["MORTISE_PIPELINE_AI"] == "replay"

@@ -12,6 +12,8 @@
                          [--baseline 基準.json] [--save-baseline 基準.json]      描圖向量化評測
   python -m mortise.eval scorecard [--quick] --out 目錄 [--jobs 2] [--seed 0] [--config 覆寫檔.toml]   引擎成績單（見 scorecard.py）
   python -m mortise.eval scorecard compare 舊.json 新.json [--gate 指標=容許量 ...]          比較兩份成績單，退步超過門檻時結束碼 1
+                         [--exact] [--no-regress] [--enabled-groups screenshot]   逐題逐項比內容指標；機器指紋不同時結束碼 3
+所有子命令一開始都把 MORTISE_PIPELINE_AI 預設成 off（評測不用流水線的 Claude；環境裡已經設了就照它）。
   python -m mortise.eval ocr-dataset --out 目錄 [--from-fixtures] [--pdf PDF ...] [--from-feedback 回饋來源 ...] [--include-unconsented]
                          文字辨識（PaddleOCR 辨識模型）訓練資料（見 ocr_dataset.py）
   python -m mortise.eval ocr-model 微調後.onnx --dict dict.txt --out 放回用.onnx   把字典寫進模型、檢查能不能用
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -32,6 +35,8 @@ from ..config import Config
 
 
 def main(argv: list[str] | None = None) -> int:
+    # 評測、調參、成績單一律不用流水線的 Claude（結果不能取決於這台機器剛好有沒有憑證）；環境已經設了就照它
+    os.environ.setdefault("MORTISE_PIPELINE_AI", "off")
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "scorecard":  # 成績單有自己的子指令（compare），整段交給它解析
         from .scorecard import main_cli
