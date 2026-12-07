@@ -394,7 +394,7 @@ def test_busy_cost_lock_skips_the_call_within_200ms(tmp_path):
         assert d.ask(_task(5)) is None
         elapsed = time.monotonic() - t0
         print(f"\n帳本鎖被佔住時放棄呼叫花了 {elapsed * 1000:.0f} 毫秒")
-        assert elapsed < 0.3 and fake.calls == []
+        assert elapsed < 0.2 and fake.calls == []
         assert not (tmp_path / "costs.jsonl").exists()
         log = [json.loads(x) for x in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
         assert log[-1]["skipped"] == "budget_lock_busy"
@@ -426,6 +426,20 @@ def test_ledger_has_no_document_text(tmp_path):
         d.ask(_task(i))
     text = (tmp_path / "costs.jsonl").read_text(encoding="utf-8")
     assert SECRET_TEXT not in text and "系統提示" not in text
+
+
+def test_page_call_cap_with_cache_dir_does_not_hang(tmp_path):
+    """每頁呼叫次數到了：記一行 skipped=budget 就回 None（以前寫紀錄跟數次數用同一把鎖，會卡死）。"""
+    fake = FakeProvider(_ok, model="claude-opus-5-5")
+    d = AiDispatcher(CFG, cache_dir=tmp_path, provider=fake, job="j")
+    results = []
+    t = threading.Thread(target=lambda: results.extend(d.ask(_task(i, page=0)) for i in range(4)), daemon=True)
+    t.start()
+    t.join(10)
+    assert not t.is_alive(), "卡住了"
+    assert results == [{"ok": True}, {"ok": True}, None, None] and len(fake.calls) == 2
+    log = [json.loads(x) for x in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [x.get("skipped") for x in log[-2:]] == ["budget", "budget"]
 
 
 def test_existing_per_document_zero_limit_still_blocks():
@@ -523,8 +537,16 @@ def test_anthropic_full_usage_and_iterations():
 
 def test_ledger_module_is_engine_safe():
     """budget.py 屬於引擎：只用標準函式庫與 mortise.ai，不可以 import mortise.learn。"""
-    src = Path(B.__file__).read_text(encoding="utf-8")
-    assert "mortise.learn" not in src and "from ..learn" not in src
+    import ast
+
+    tree = ast.parse(Path(B.__file__).read_text(encoding="utf-8"))
+    mods = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            mods.add("." * node.level + (node.module or ""))
+    assert not any(m.startswith("mortise") or (m.startswith(".") and m.strip(".")) for m in mods), mods  # 只用標準函式庫
     out = subprocess.run([sys.executable, "-c", "import sys, mortise.ai.budget; print(any(m.startswith('mortise.learn') for m in sys.modules))"],
                          capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1], env={**os.environ})
     assert out.stdout.strip() == "False"

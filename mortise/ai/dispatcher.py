@@ -79,7 +79,8 @@ class AiDispatcher:
         self.job = job
         self.origin = origin
         self.page_calls: dict[tuple, int] = {}  # （頁碼、任務）→ 次數：每個 AI 使用點各自有每頁的額度
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # 保護每頁呼叫次數
+        self._log_lock = threading.Lock()  # 保護 calls.jsonl（分開一把：拿著 self.lock 時也要能寫紀錄，以前同一把會卡死）
         self._record_provider()
 
     # ---------- 回放模式：照原工作當時的供應商狀態 ----------
@@ -164,7 +165,7 @@ class AiDispatcher:
 
     def _log(self, record: dict) -> None:
         if self.cache_dir:
-            with self.lock, (self.cache_dir / "calls.jsonl").open("a", encoding="utf-8") as f:
+            with self._log_lock, (self.cache_dir / "calls.jsonl").open("a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     # ---------- 一次呼叫（含預扣、結算、自己的重送） ----------

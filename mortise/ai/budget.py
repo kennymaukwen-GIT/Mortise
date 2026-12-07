@@ -12,8 +12,8 @@
 這個檔屬於引擎，只用標準函式庫（不可以 import mortise.learn）。帳本寫在哪、上限多少，由呼叫的人傳進來。
 帳本裡只有金額、用途、token 數、工作編號與來源（擁有者／區網），沒有任何文件內容。
 
-檔案鎖：costs.lock（fcntl.flock；程序死掉會自動放開）。預扣時最多等 lock_wait_s 秒（流水線用 0.2 秒），
-等不到就放棄這次呼叫，不卡住轉檔；結算時最多等 5 秒，等不到也照樣寫（一次 O_APPEND 寫入一整列，不會漏記）。
+檔案鎖：costs.lock（fcntl.flock；程序死掉會自動放開）。預扣時最多等 lock_wait_s 秒（預設 0.15 秒：
+加上讀帳本、寫紀錄的時間，整次放棄仍在 200 毫秒內），等不到就放棄這次呼叫，不卡住轉檔；結算時最多等 5 秒，等不到也照樣寫（一次 O_APPEND 寫入一整列，不會漏記）。
 """
 
 from __future__ import annotations
@@ -55,6 +55,7 @@ REQUEST_OVERHEAD_TOKENS = 500
 
 # 結算時最多等鎖幾秒；等不到也照樣寫（不可以漏記）
 SETTLE_WAIT_S = 5.0
+PIPELINE_LOCK_WAIT_S = 0.15  # 預扣等鎖的上限（秒）：規格要求帳本鎖被佔住時 200 毫秒內放棄；0.2 秒加上其他步驟會超過一點點（量到 202 毫秒）
 
 KINDS = ("reserve", "settle", "refused")
 BILLS = ("usage", "reserved", "none")
@@ -217,7 +218,7 @@ class CostLedger:
         limits: Limits = Limits(),
         *,
         monthly: bool = False,
-        lock_wait_s: float = 0.2,
+        lock_wait_s: float = PIPELINE_LOCK_WAIT_S,
         now: Optional[Callable[[], datetime]] = None,
     ) -> None:
         self.path = Path(path) if path is not None else None
@@ -256,9 +257,13 @@ class CostLedger:
                         break
                     except (BlockingIOError, PermissionError):
                         pass
-                    if deadline is not None and time.monotonic() >= deadline:
-                        break
-                    time.sleep(0.005)
+                    if deadline is not None:
+                        left = deadline - time.monotonic()
+                        if left <= 0:
+                            break
+                        time.sleep(min(0.005, left))
+                    else:
+                        time.sleep(0.005)
             yield got
         finally:
             if fd is not None:

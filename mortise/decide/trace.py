@@ -35,15 +35,17 @@ def header(artifact: str, key: str, engine: str, models: str, ai: bool, groups: 
             "groups": {str(k): v for k, v in sorted(groups.items())}}
 
 
-def _line(obj: dict) -> str:
-    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+# 共用編碼器（每列新建一個很慢）。本體列不逐一排序鍵：收集器產生的每個 dict 本來就依字母順序放（runtime.Collector.rows），
+# 這樣一頁上千列省下約四分之一的寫檔時間；表頭照樣排序。
+_SORTED = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+_AS_IS = json.JSONEncoder(ensure_ascii=False, sort_keys=False, separators=(",", ":"), allow_nan=False)
 
 
 def write(job_dir: Path, artifact: str, head: dict, rows: list[dict]) -> Path:
     """先寫暫存檔再改名（同一個資料夾裡，改名是原子的）。每列一個 JSON。"""
     target = path(job_dir, artifact)
     target.parent.mkdir(parents=True, exist_ok=True)
-    text = "\n".join(_line(o) for o in [head, *rows]) + "\n"
+    text = "\n".join([_SORTED.encode(head), *(_AS_IS.encode(o) for o in rows)]) + "\n"
     fd, tmp = tempfile.mkstemp(prefix=f".{artifact}.", suffix=".tmp", dir=target.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

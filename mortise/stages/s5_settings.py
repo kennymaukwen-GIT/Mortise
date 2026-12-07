@@ -1214,11 +1214,14 @@ def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict, decisions
         if acc >= total / 2:
             median = v
             break
+    # 每段字的候選與書寫系統只算一次（下面逐段都要看整段的候選；以前每段重算一次，一段 n 段字要算 n² 次。結果完全相同）
+    cands_of = {id(r): _candidates(r, c) for r in runs}
+    script_of = {id(r): _script(r.text) for r in runs}
     votes: dict[str, Counter] = {"cjk": Counter(), "latin": Counter()}
     for r in runs:
-        if _candidates(r, c):
-            top = _candidates(r, c)[0]
-            votes[_script(r.text)][top.name] += len(r.text.strip()) * max(r.font_size.confidence, 0.05) * max(top.score, 0.05)
+        if cands_of[id(r)]:
+            top = cands_of[id(r)][0]
+            votes[script_of[id(r)]][top.name] += len(r.text.strip()) * max(r.font_size.confidence, 0.05) * max(top.score, 0.05)
     bold_votes = sum((1 if r.bold.value else -1) * r.bold.confidence * len(r.text.strip()) for r in runs)
     # 判斷點的頁面脈絡與特徵用的量（都是本來就有的量，不另做影像運算）
     group = doc_fonts.get("_page_group", UNKNOWN_GROUP)
@@ -1239,13 +1242,14 @@ def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict, decisions
         rel = c.get("settle_size_rel", 0.06) * (2.5 if few else 1.0)
         if abs(pt - median) <= max(2 * err, rel * median):
             pt, err = median, min(err, 0.5 * median * c.get("settle_size_rel", 0.06))
-        script = _script(r.text)
-        cands = _candidates(r, c)
+        script = script_of[id(r)]
+        cands = cands_of[id(r)]
         own = cands[0].name if cands else None
         own_conf = cands[0].score if cands else 0.0
         winner = votes[script].most_common(1)[0][0] if votes[script] else None
-        backers = [x for x in runs if _script(x.text) == script and _candidates(x, c) and _candidates(x, c)[0].name == winner]
-        weak_vote = not backers or max(_candidates(x, c)[0].score for x in backers) < 0.3
+        backers = [x for x in runs if script_of[id(x)] == script and cands_of[id(x)] and cands_of[id(x)][0].name == winner]
+        strength = max(cands_of[id(x)][0].score for x in backers) if backers else 0.0  # 支持贏家的段裡最高的分數
+        weak_vote = not backers or strength < 0.3
         names = [fc.name for fc in cands[:3]]
         family, conf = own, own_conf
         if winner and not weak_vote and (winner in names or own_conf < c.get("settle_font_conf", 0.5) or r.font_size.confidence < 0.5):
@@ -1260,7 +1264,7 @@ def _settle(lines: list[TextLine], w: float, c: dict, doc_fonts: dict, decisions
         f_cands = s5_font.candidates([nm for nm, _ in own_list], winner, doc_font, rule_family)
         f_rows = s5_font.rows(
             f_cands, own=own_list, votes=votes[script], winner=winner,
-            winner_strength=max((_candidates(x, c)[0].score for x in backers), default=0.0), doc_font=doc_font,
+            winner_strength=strength, doc_font=doc_font,
             chars=n_chars, size_conf=r.font_size.confidence, cjk=script == "cjk", paper=paper, para_runs=len(runs), rule_family=rule_family,
         )
         d_font = decide.choose("s5.font", unit, group, f_rows, f_cands, f_cands.index(rule_family), float(conf))

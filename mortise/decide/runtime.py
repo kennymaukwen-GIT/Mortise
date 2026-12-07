@@ -28,7 +28,7 @@ import numpy as np
 
 from . import model as _model
 from .model import EMPTY_MODELS, ActiveModel, ModelSet
-from .slots import SLOTS, vectorize
+from .slots import SLOTS, _number, vectorize
 
 log = logging.getLogger(__name__)
 
@@ -140,7 +140,8 @@ class Collector:
             log.warning("判斷點 %s（%s）的模型出錯（%s），這次改用規則。", d.slot, d.group, d.error)
 
     def rows(self) -> list[dict]:
-        """追蹤的本體列：decision 依（判斷點, 單位）排序，接著 note 依（種類, 單位）排序。"""
+        """追蹤的本體列：decision 依（判斷點, 單位）排序，接著 note 依（種類, 單位）排序。
+        每個 dict 的鍵都依字母順序放（追蹤寫檔時不再逐一排序，見 trace.write）。"""
         out: list[dict] = []
         for (slot, unit), d in sorted(self._decisions.items()):
             final, by, user = d.choice, d.by, None
@@ -149,16 +150,29 @@ class Collector:
                 idx = d.candidates.index(v) if v in d.candidates else -1
                 final, by, user = idx, "user", (v if idx >= 0 else None)  # 不在候選裡：不記使用者打的字
             sl = SLOTS.get(slot)
+            names = _sorted_features(slot) if sl else None
+            feature_rows = [({k: _number(r.get(k)) for k in names} if names is not None else {str(k): _num(v) for k, v in sorted(r.items())})
+                            for r in d.rows if isinstance(r, dict)]
             out.append({
-                "type": "decision", "slot": slot, "schema": sl.schema if sl else None, "unit": unit, "page": page_of(unit), "group": d.group,
-                "rows": [{k: _num(v) for k, v in r.items()} for r in d.rows if isinstance(r, dict)], "candidates": [str(c) for c in d.candidates],
-                "rule": {"choice": int(d.rule_choice), "conf": _num(d.rule_conf)},
-                "model": None if d.model_id is None else {"id": d.model_id, "choice": d.model_choice, "conf": _num(d.model_conf)},
-                "ood": bool(d.ood), "final": int(final), "by": by, "error": d.error, "user": user,
+                "by": by, "candidates": [str(c) for c in d.candidates], "error": d.error, "final": int(final), "group": d.group,
+                "model": None if d.model_id is None else {"choice": d.model_choice, "conf": _num(d.model_conf), "id": d.model_id},
+                "ood": bool(d.ood), "page": page_of(unit), "rows": feature_rows, "rule": {"choice": int(d.rule_choice), "conf": _num(d.rule_conf)},
+                "schema": sl.schema if sl else None, "slot": slot, "type": "decision", "unit": unit, "user": user,
             })
         for (kind, unit), values in sorted(self._notes.items()):
-            out.append({"type": "note", "kind": kind, "unit": unit, "page": page_of(unit), "values": dict(sorted(values.items()))})
+            out.append({"kind": kind, "page": page_of(unit), "type": "note", "unit": unit, "values": dict(sorted(values.items()))})
         return out
+
+
+_SORTED_FEATURES: dict[str, tuple[str, ...]] = {}
+
+
+def _sorted_features(slot: str) -> tuple[str, ...]:
+    """這個判斷點的基本特徵名稱（不含指示欄），依字母排序；追蹤只放這些欄（不放特徵表以外的任何東西）。"""
+    names = _SORTED_FEATURES.get(slot)
+    if names is None or len(names) != len(SLOTS[slot].features):
+        names = _SORTED_FEATURES[slot] = tuple(sorted(f.name for f in SLOTS[slot].features))
+    return names
 
 
 _CURRENT: contextvars.ContextVar[Optional[Collector]] = contextvars.ContextVar("mortise_decide_collector", default=None)
