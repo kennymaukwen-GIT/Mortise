@@ -119,3 +119,34 @@
   font-size: 12px;
   line-height: 1.4;
 }
+
+/* 上傳畫面多了這三個開關，矮的手機（例如 375×667 打開一則說明、320×568 一開始）放不下。
+   放檔區本來是置中、超出的部分被大框切掉（上面的標題和下面的說明都看不到）；
+   改成放得下時照樣置中，放不下時從頂端排起、可以上下捲。 */
+.empty:has(> .consent) {
+  justify-content: flex-start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.empty:has(> .consent) > * {
+  flex-shrink: 0;
+}
+.empty:has(> .consent) > :first-child {
+  margin-top: auto;
+}
+.empty:has(> .consent) > :last-child {
+  margin-bottom: auto;
+}
+/* 矮的畫面先省掉上傳圖示、收緊間距，讓 375×667 這類手機不用捲就看得到全部。 */
+@media (max-height: 760px) {
+  .empty:has(> .consent) {
+    gap: 6px;
+    padding-block: 14px;
+  }
+  .empty:has(> .consent) > .empty__icon {
+    display: none;
+  }
+  .empty:has(> .consent) > .empty__title {
+    margin-top: auto;
+  }
+}

@@ -73,12 +73,12 @@
   "pptx",
   "docx_flow"
  ],
- "created": "2026-12-07T07:12:40",
+ "created": "2026-12-07T07:40:16",
  "machine": {
   "cpus": 4,
   "python": "3.13.18",
   "system": "Linux",
-  "load_at_start": 0.46533203125,
+  "load_at_start": 0.94189453125,
   "jobs": 2,
   "fingerprint": {
    "format": "mortise.machine/1",
@@ -118,7 +118,9 @@
     "count": 111,
     "hash": "3f056566c2a9"
    },
-   "hash": "f82555177e4d"
+   "hash": "f82555177e4d",
+   "ocr": "bbb248",
+   "uv": "753d"
   }
  },
  "ai": {
@@ -132,7 +134,11 @@
    "off"
   ]
  },
- "wall_seconds": 120.0,
+ "models": {
+  "fingerprint": "",
+  "active": []
+ },
+ "wall_seconds": 105.9,
  "items": [
   {
    "name": "slide_basic.pdf",
@@ -176,9 +182,9 @@
    "synth.py": "8dc044c23fbb5b691534dce27c3f56f282a7b166b7b55edcedf35b2b55025886",
    "runner.py": "aeca87eeef378862190d765795f2cecfb72cb26d1a840316787fc1f6255e02df",
    "metrics.py": "630da459546fbeb169ae8a1b4fb87fc1a969555369384c947903920001c67656",
-   "scorecard.py": "3284a1368c8bcfecde5f01834929e01eeb177e2f29e661f20d1447273e512968"
+   "scorecard.py": "1993bf330dba982b33718a8dcca8b034158b882f638afa2000e4e3a2f377e07a"
   },
-  "hash": "4a8d2fe6"
+  "hash": "f77fd667"
  },
  "evaluations": [
   {
@@ -188,7 +194,7 @@
    "variant": "native",
    "category": "native",
    "pages": 1,
-   "seconds": 8.79,
+   "seconds": 6.6,
    "metrics": {
     "rasterized_page": 0.0,
     "e2e_score": 0.7907895211426894,
@@ -200,7 +206,7 @@
     "fmt_pdf": 0.9983462691307068,
     "fmt_pptx": 0.9991333186626434,
     "fmt_docx_flow": 0.7759359302316905,
-    "seconds_per_page": 8.79
+    "seconds_per_page": 6.6
    }
   },
   {
@@ -210,7 +216,7 @@
    "variant": "screenshot",
    "category": "screenshot",
    "pages": 1,
-   "seconds": 9.59,
+   "seconds": 8.06,
    "metrics": {
     "text_recall": 0.875,
     "text_precision": 1.0,
@@ -247,7 +253,7 @@
     "fmt_pdf": 0.9423208293444075,
     "fmt_pptx": 0.9967654943466187,
     "fmt_docx_flow": 0.7500610646077849,
-    "seconds_per_page": 9.59
+    "seconds_per_page": 8.06
    }
   },
   {
@@ -257,7 +263,7 @@
    "variant": "photo",
    "category": "photo",
    "pages": 1,
-   "seconds": 19.6,
+   "seconds": 17.71,
    "metrics": {
     "text_recall": 0.875,
     "text_precision": 1.0,
@@ -301,8 +307,8 @@
     "quad_corner_err_pct": 0.010065368199027511,
     "quad_flagged": 0.0,
     "quad_confident_wrong": 0.0,
-    "quad_ms": 281.56029600006605,
-    "seconds_per_page": 19.6
+    "quad_ms": 249.42167400013204,
+    "seconds_per_page": 17.71
    },
    "page_quad_status": [
     "ok"
@@ -321,7 +327,7 @@
    "variant": "native",
    "category": "native",
    "pages": 2,
-   "seconds": 9.16,
+   "seconds": 6.55,
    "metrics": {
     "rasterized_page": 0.0,
     "e2e_score": 0.9982872277498245,
@@ -333,7 +339,7 @@
     "fmt_pdf": 0.9988893121480942,
     "fmt_pptx": 0.9982568919658661,
     "fmt_docx_flow": 0.998534545302391,
-    "seconds_per_page": 4.58
+    "seconds_per_page": 3.275
    }
   },
   {
@@ -343,7 +349,7 @@
    "variant": "scan",
    "category": "scan",
    "pages": 1,
-   "seconds": 21.99,
+   "seconds": 19.55,
    "metrics": {
     "text_recall": 1.0,
     "text_precision": 1.0,
@@ -378,7 +384,7 @@
     "fmt_docx_flow": 0.8973780910043124,
     "table_found": 1.0,
     "table_shape_exact": 1.0,
-    "seconds_per_page": 21.99
+    "seconds_per_page": 19.55
    }
   },
   {
@@ -388,7 +394,7 @@
    "variant": "photo",
    "category": "photo",
    "pages": 1,
-   "seconds": 36.17,
+   "seconds": 30.91,
    "metrics": {
     "text_recall": 1.0,
     "text_precision": 1.0,
@@ -432,8 +438,8 @@
     "quad_corner_err_pct": 0.028255097518213552,
     "quad_flagged": 1.0,
     "quad_confident_wrong": 0.0,
-    "quad_ms": 404.80145100002574,
-    "seconds_per_page": 36.17
+    "quad_ms": 299.42791500025123,
+    "seconds_per_page": 30.91
    },
    "page_quad_status": [
     "low_contrast"
@@ -452,7 +458,7 @@
    "variant": "curved_curl_top",
    "category": "curved",
    "pages": 1,
-   "seconds": 20.27,
+   "seconds": 18.1,
    "metrics": {
     "text_recall": 0.9545454545454546,
     "text_precision": 0.9545454545454546,
@@ -499,8 +505,8 @@
     "quad_corner_err_pct": 5.643071600836754,
     "quad_flagged": 1.0,
     "quad_confident_wrong": 0.0,
-    "quad_ms": 404.74233699990236,
-    "seconds_per_page": 20.27
+    "quad_ms": 335.3013030000511,
+    "seconds_per_page": 18.1
    },
    "page_quad_status": [
     "low_contrast"
@@ -519,7 +525,7 @@
    "variant": "native",
    "category": "native",
    "pages": 1,
-   "seconds": 8.86,
+   "seconds": 7.47,
    "metrics": {
     "rasterized_page": 0.0,
     "e2e_score": 0.8980556865948304,
@@ -531,7 +537,7 @@
     "fmt_pdf": 0.9311250329311683,
     "fmt_pptx": 0.8957437280051045,
     "fmt_docx_flow": 0.9297211807708159,
-    "seconds_per_page": 8.86
+    "seconds_per_page": 7.47
    }
   },
   {
@@ -541,7 +547,7 @@
    "variant": "screenshot",
    "category": "screenshot",
    "pages": 1,
-   "seconds": 32.65,
+   "seconds": 29.61,
    "metrics": {
     "text_recall": 1.0,
     "text_precision": 1.0,
@@ -576,7 +582,7 @@
     "fmt_pdf": 0.7713493370670778,
     "fmt_pptx": 0.7341658959428679,
     "fmt_docx_flow": 0.6802210309270655,
-    "seconds_per_page": 32.65
+    "seconds_per_page": 29.61
    }
   },
   {
@@ -586,7 +592,7 @@
    "variant": "curved_bend",
    "category": "curved",
    "pages": 1,
-   "seconds": 29.45,
+   "seconds": 26.59,
    "metrics": {
     "text_recall": 0.9038461538461539,
     "text_precision": 1.0,
@@ -632,8 +638,8 @@
     "quad_corner_err_pct": 26.399600360144426,
     "quad_flagged": 1.0,
     "quad_confident_wrong": 0.0,
-    "quad_ms": 415.1731569997992,
-    "seconds_per_page": 29.45
+    "quad_ms": 313.8116780000928,
+    "seconds_per_page": 26.59
    },
    "page_quad_status": [
     "curved_edge"
@@ -793,7 +799,7 @@
     "n": 4
    },
    "quad_ms": {
-    "mean": 376.56931024994833,
+    "mean": 299.4906425001318,
     "n": 4
    },
    "quad_success": {
@@ -809,7 +815,7 @@
     "n": 7
    },
    "seconds_per_page": {
-    "mean": 19.195,
+    "mean": 16.7875,
     "n": 10
    },
    "shape_kind_accuracy": {
@@ -999,7 +1005,7 @@
     "n": 4
    },
    "quad_ms": {
-    "mean": 376.56931024994833,
+    "mean": 299.4906425001318,
     "n": 4
    },
    "quad_success": {
@@ -1015,7 +1021,7 @@
     "n": 7
    },
    "seconds_per_page": {
-    "mean": 24.245714285714282,
+    "mean": 21.504285714285714,
     "n": 7
    },
    "shape_kind_accuracy": {
@@ -1102,7 +1108,7 @@
      "n": 3
     },
     "seconds_per_page": {
-     "mean": 7.409999999999999,
+     "mean": 5.781666666666666,
      "n": 3
     }
    },
@@ -1216,7 +1222,7 @@
      "n": 2
     },
     "seconds_per_page": {
-     "mean": 21.119999999999997,
+     "mean": 18.835,
      "n": 2
     },
     "shape_kind_accuracy": {
@@ -1358,7 +1364,7 @@
      "n": 1
     },
     "seconds_per_page": {
-     "mean": 21.99,
+     "mean": 19.55,
      "n": 1
     },
     "size_error_pct": {
@@ -1520,7 +1526,7 @@
      "n": 2
     },
     "quad_ms": {
-     "mean": 343.1808735000459,
+     "mean": 274.42479450019164,
      "n": 2
     },
     "quad_success": {
@@ -1536,7 +1542,7 @@
      "n": 2
     },
     "seconds_per_page": {
-     "mean": 27.885,
+     "mean": 24.310000000000002,
      "n": 2
     },
     "shape_precision": {
@@ -1714,7 +1720,7 @@
      "n": 2
     },
     "quad_ms": {
-     "mean": 409.95774699985077,
+     "mean": 324.55649050007196,
      "n": 2
     },
     "quad_success": {
@@ -1730,7 +1736,7 @@
      "n": 2
     },
     "seconds_per_page": {
-     "mean": 24.86,
+     "mean": 22.345,
      "n": 2
     },
     "shape_kind_accuracy": {
@@ -1833,7 +1839,7 @@
    "scope": "images"
   },
   "seconds_per_page": {
-   "mean": 19.195,
+   "mean": 16.7875,
    "n": 10,
    "scope": "overall"
   }
